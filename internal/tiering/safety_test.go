@@ -675,12 +675,12 @@ func TestMoveStatementRowClassifierBranches(t *testing.T) {
 func TestVersionGateBranches(t *testing.T) {
 	t.Parallel()
 
-	obs := TableObservation{Version: "26.2.5.45", EffectiveMode: ModeEnforce}
+	obs := TableObservation{Version: "26.3.66.4", EffectiveMode: ModeEnforce}
 	applyVersionGate(&obs)
 	require.Empty(t, obs.Conditions)
 	require.Equal(t, ModeEnforce, obs.EffectiveMode)
 
-	obs = TableObservation{Version: "26.3.1", EffectiveMode: ModeEnforce}
+	obs = TableObservation{Version: "26.2.5.45", EffectiveMode: ModeEnforce}
 	applyVersionGate(&obs)
 	require.Equal(t, "clickhouse_minor_unvalidated", obs.Conditions[0].Code)
 	require.Equal(t, ModeEnforce, obs.EffectiveMode)
