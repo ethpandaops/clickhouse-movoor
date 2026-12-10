@@ -5,6 +5,9 @@ on:
     branches: [master]
   pull_request:
   workflow_dispatch:
+  # Weekly, so a newly published Go vulnerability fails CI without a push.
+  schedule:
+    - cron: '17 3 * * 1'
 
 # One run per branch or PR; a newer push cancels the older run.
 concurrency:
@@ -52,12 +55,12 @@ jobs:
       - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
         with:
           version: v2.16.0
-      - run: go test -race ./...
+      - run: go test -race -shuffle=on ./...
       - run: make vuln
       - run: make tidy-check
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: '~> v2'
+          version-file: .tool-versions
           install-only: true
       - run: make check-release
 
@@ -95,6 +98,29 @@ jobs:
       - run: pnpm --dir web test
       - run: pnpm --dir web build
       - run: pnpm --dir web build-storybook
+
+  # Builds every release target with the real UI, as the release does, without
+  # publishing or signing.
+  release-snapshot:
+    runs-on: [self-hosted-ghr, size-l-x64]
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          cache: true
+          require-lockfile: true
+      - run: pnpm --dir web build
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version-file: .tool-versions
+          args: build --snapshot --clean
 
   # ClickHouse-backed tests against the dev/clickhouse-2s2r fixture, including
   # the foreign-mover guard under log_queries_min_type = QUERY_FINISH.

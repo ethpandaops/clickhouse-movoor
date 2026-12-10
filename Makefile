@@ -26,7 +26,7 @@ build: web-assets
 
 ## image: build the clickhouse-movoor:local container image (UI embedded)
 image:
-	docker build -t $(BINARY):local --build-arg VERSION=$(VERSION) .
+	docker build -t $(BINARY):local --build-arg VERSION=$(VERSION) --build-arg COMMIT=$(COMMIT) --build-arg DATE=$(DATE) .
 
 ## run: build and start clickhouse-movoor with CONFIG (default config.yaml)
 run: build
@@ -41,15 +41,18 @@ audit: check test-integration check-release
 ## lint: golangci-lint; eslint, tsc, prettier and knip; Redocly on the spec
 lint: lint-go lint-web lint-api
 
+## lint-go: golangci-lint on the Go code
 lint-go: web-placeholder
 	GOWORK=off golangci-lint run ./...
 
+## lint-web: eslint, tsc, prettier and knip
 lint-web: install-frontend
 	pnpm --dir web lint
 	pnpm --dir web typecheck
 	pnpm --dir web format:check
 	pnpm knip
 
+## lint-api: Redocly on api/openapi.yaml
 lint-api: install-frontend
 	pnpm lint:api
 
@@ -80,15 +83,17 @@ fmt:
 ## test: Go tests, web unit tests, and every story as a browser test
 test: test-go test-web
 
+## test-go: Go tests with the race detector, shuffled
 test-go: web-placeholder
-	$(GO) test -race ./...
+	$(GO) test -race -shuffle=on ./...
 
+## test-web: web unit tests and every story in Chromium
 test-web: install-frontend
 	pnpm --dir web test
 
 ## test-integration: start the dev/clickhouse-2s2r fixture and run the ClickHouse-backed tests
 test-integration: fixture-up web-placeholder
-	MOVOOR_CLICKHOUSE_INTEGRATION=1 $(GO) test ./internal/clusterstate ./internal/server ./internal/tiering -count=1
+	MOVOOR_CLICKHOUSE_INTEGRATION=1 $(GO) test ./internal/clusterstate ./internal/server ./internal/tiering -count=1 -v
 
 ## fixture-up: start the dev/clickhouse-2s2r fixture and wait until it is seeded
 fixture-up:
@@ -117,7 +122,7 @@ else
 	@$(MAKE) --no-print-directory web-placeholder
 endif
 
-# web/embed.go needs web/dist to exist. Keep a real build if there is one.
+## web-placeholder: write a stub web/dist/index.html unless a real UI build is there
 web-placeholder:
 	@mkdir -p web/dist
 	@test -f web/dist/index.html || printf '%s\n' '<!doctype html><html><head><title>clickhouse-movoor</title></head><body><p>UI not built. Run <code>make build WEB=1</code>, or <code>pnpm --dir web dev</code>.</p></body></html>' > web/dist/index.html
