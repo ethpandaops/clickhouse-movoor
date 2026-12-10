@@ -536,8 +536,8 @@ func saturatingDouble(value uint64) uint64 {
 // WHERE clauses and would otherwise be detected as foreign movers.
 // flushGuardLogs flushes the two log tables the guard reads, scoped (not a
 // full SYSTEM FLUSH LOGS) and at most once per node per coalescing window.
-// The guard tolerates sub-second staleness: its statement layer looks back to
-// boot, and the event layer auto-resumes on clean ticks.
+// The guard tolerates sub-second staleness: the event layer auto-resumes on
+// clean ticks.
 func (o *SQLObserver) flushGuardLogs(ctx context.Context, client chclient.Client) error {
 	const flushCoalesceWindow = 500 * time.Millisecond
 
@@ -619,6 +619,26 @@ func dateTime64MicrosParam(value time.Time) string {
 	return value.UTC().Format("2006-01-02 15:04:05.000000")
 }
 
+// recentMoveStatementsFilter selects ALTER ... MOVE PARTITION statements in
+// system.query_log that started at or after the bound boot reference, for the
+// bound table name. It accepts every row type a statement that actually ran
+// can leave: servers with log_queries_min_type = QUERY_FINISH (enforced as a
+// readonly profile constraint on our production clusters) never write
+// QueryStart rows, and default servers write both QueryStart and
+// QueryFinish. Callers keep one row per query_id. ClickHouse logs a failed
+// or killed ALTER as ExceptionBeforeStart even after it moved parts, so that
+// type counts too. Finish rows exist only while
+// log_queries_min_query_duration_ms is 0, because async moves log 0 ms.
+const recentMoveStatementsFilter = `
+		FROM system.query_log
+		WHERE type IN ('QueryStart', 'QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
+			AND query_kind = 'Alter'
+			AND event_date >= today() - 1
+			AND query_start_time_microseconds >= toDateTime64(?, 6)
+			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
+			AND positionCaseInsensitive(query, ?) > 0
+`
+
 // collectRecentMoveStatements looks for MOVE statements that started AFTER
 // this reconciler's boot reference. Pre-boot statements are history, not live
 // overlap — a predecessor's finished moves (or the fixture's own seeding)
@@ -631,14 +651,9 @@ func (o *SQLObserver) collectRecentMoveStatements(ctx context.Context, db *sql.D
 			query_id,
 			coalesce(log_comment, '') AS log_comment,
 			query
-		FROM system.query_log
-		WHERE type = 'QueryStart'
-			AND query_kind = 'Alter'
-			AND event_date >= today() - 1
-			AND query_start_time_microseconds >= toDateTime64(?, 6)
-			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
-			AND positionCaseInsensitive(query, ?) > 0
+		`+recentMoveStatementsFilter+`
 		ORDER BY query_start_time_microseconds DESC
+		LIMIT 1 BY query_id
 		LIMIT 20
 	`, dateTime64MicrosParam(bootTime), table.Table)
 	if err != nil {
@@ -673,6 +688,9 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 	}
 	defer rows.Close()
 
+	// A move still in flight has MovePart rows before query_log has any row
+	// for its statement.
+	inFlight := makeStringSet(table.InFlightPartNames)
 	for rows.Next() {
 		var partitionID string
 		var partName string
@@ -680,6 +698,9 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 			return ForeignMoveObservation{}, scanErr
 		}
 		if _, ok := statementPartitions[partitionID]; ok {
+			continue
+		}
+		if _, ok := inFlight[partName]; ok {
 			continue
 		}
 		return ForeignMoveObservation{ForeignActivity: true, Message: fmt.Sprintf("anonymous MovePart event for partition %s part %s", partitionID, partName)}, nil
@@ -693,13 +714,9 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 func (o *SQLObserver) collectRecentMoveStatementPartitions(ctx context.Context, db *sql.DB, table TableObservation, bootTime time.Time) (map[string]struct{}, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT query
-		FROM system.query_log
-		WHERE type = 'QueryStart'
-			AND query_kind = 'Alter'
-			AND event_date >= today() - 1
-			AND query_start_time_microseconds >= toDateTime64(?, 6)
-			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
-			AND positionCaseInsensitive(query, ?) > 0
+		`+recentMoveStatementsFilter+`
+		ORDER BY query_start_time_microseconds DESC
+		LIMIT 1 BY query_id
 		LIMIT 100
 	`, dateTime64MicrosParam(bootTime), table.Table)
 	if err != nil {

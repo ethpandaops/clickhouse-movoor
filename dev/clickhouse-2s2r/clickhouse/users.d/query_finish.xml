@@ -1,0 +1,30 @@
+<clickhouse>
+    <!--
+        Mirrors the default profile on the ethpandaops clickhouse-raw and
+        clickhouse-refined clusters: query_log keeps only QueryFinish and
+        exception rows, and clients cannot lower the level per query. The
+        integration tests connect as movoor_query_finish to prove the
+        foreign-mover guard recognises movoor's own moves without QueryStart
+        rows.
+    -->
+    <profiles>
+        <query_finish_only>
+            <log_queries_min_type>QUERY_FINISH</log_queries_min_type>
+            <constraints>
+                <log_queries_min_type>
+                    <readonly/>
+                </log_queries_min_type>
+            </constraints>
+        </query_finish_only>
+    </profiles>
+    <users>
+        <movoor_query_finish>
+            <password></password>
+            <profile>query_finish_only</profile>
+            <quota>default</quota>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+        </movoor_query_finish>
+    </users>
+</clickhouse>

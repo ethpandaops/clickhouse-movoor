@@ -4,18 +4,24 @@ Local development cluster for movoor:
 
 - 4 ClickHouse server containers, two replicas per shard.
 - 3 ClickHouse Keeper containers for replicated tables and distributed DDL.
-- 1 MinIO container used as the S3-compatible object store.
+- 1 RustFS container used as the S3-compatible object store.
 - A `movoor_tiered` storage policy with `default` as hot storage and `s3_cache` as cold storage over an `s3` object disk.
 
 ClickHouse image defaults are pinned to the refined production cluster version
 this fixture is validated against. Image defaults can still be overridden with
-`CLICKHOUSE_IMAGE`, `CLICKHOUSE_KEEPER_IMAGE`, `MINIO_IMAGE`, and
-`MINIO_MC_IMAGE`.
+`CLICKHOUSE_IMAGE`, `CLICKHOUSE_KEEPER_IMAGE`, `S3_IMAGE`, and
+`S3_INIT_IMAGE`.
+
+Besides `default`, the fixture defines a `movoor_query_finish` user whose
+profile pins `log_queries_min_type = QUERY_FINISH` as a readonly constraint,
+like the default profile on the production clusters. Its queries never write
+`QueryStart` rows to `system.query_log`; the foreign-mover guard integration
+test runs as this user to cover that configuration.
 
 ClickHouse exposes three disks in this fixture:
 
 - `default`: local hot storage
-- `s3`: MinIO-backed object storage, bucket `movoor-clickhouse`, prefix `clickhouse/`
+- `s3`: RustFS-backed object storage, bucket `movoor-clickhouse`, prefix `clickhouse/`
 - `s3_cache`: local filesystem cache over the `s3` disk, used by the cold volume
 
 ClickHouse reports moved cold parts with `system.parts.disk_name = 's3_cache'`. The
@@ -45,7 +51,7 @@ Ports:
 - Shard 1 replica 2: HTTP `8124`, native `9001`
 - Shard 2 replica 1: HTTP `8125`, native `9002`
 - Shard 2 replica 2: HTTP `8126`, native `9003`
-- MinIO: API `9010`, console `9011` (`movoor` / `movoorsecret`)
+- RustFS (S3): API `9010`, console `9011` at `/rustfs/console/` (`movoor` / `movoorsecret`)
 
 Bootstrap creates:
 
