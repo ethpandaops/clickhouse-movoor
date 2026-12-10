@@ -159,7 +159,9 @@ func TestExecutorEdgeCoverage(t *testing.T) {
 		{PartitionID: "pid", ActiveParts: 1, Disks: []DiskPart{{Disk: "s3_cache", Parts: 1}}},
 	}}
 	retryExec := NewExecutor(slog.New(slog.DiscardHandler), nil, retryObserver, "instance")
-	retryExec.PollInterval = time.Millisecond
+	// The stall deadline must beat the next poll so the first attempt retries;
+	// the retry then verifies on its first poll, which needs no tick.
+	retryExec.PollInterval = time.Hour
 	table.Settings.OptimizeStallAfter = Duration{Duration: time.Millisecond}
 	require.NoError(t, retryExec.moveToCold(t.Context(), chclient.Client{DB: db4}, table, executorVerdict(DecisionTier, 1, 1), "attempt"))
 	require.NoError(t, mock4.ExpectationsWereMet())

@@ -127,6 +127,9 @@ func TestControllerStartStopAndErrors(t *testing.T) {
 	cancel()
 	require.NoError(t, c.Stop(t.Context()))
 
+	// A worker that has not finished: Stop gives up when its context ends.
+	c.wg.Add(1)
+	defer c.wg.Done()
 	ctxDone, cancelDone := context.WithCancel(t.Context())
 	cancelDone()
 	require.Error(t, c.Stop(ctxDone))
