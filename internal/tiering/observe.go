@@ -1091,8 +1091,9 @@ func (o *SQLObserver) collectReplica(ctx context.Context, db *sql.DB, database s
 			obs.MergeQueue = append(obs.MergeQueue, strings.Split(partsCSV, ",")...)
 		}
 	}
-	// The merge queue is best effort, like the query and scan errors above:
-	// replica health is still worth reporting without it.
+	// Like the query and scan errors above, a failed read leaves MergeQueue
+	// partial. That makes replicaGate's replica_merge_queued check fail open;
+	// it predates the lint rule that made this ignore explicit.
 	_ = rows.Err()
 	return &obs, nil
 }
