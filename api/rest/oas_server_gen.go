@@ -10,12 +10,11 @@ import (
 type Handler interface {
 	// ApplyTieringPartition implements applyTieringPartition operation.
 	//
-	// Starts one supervised executor attempt for the partition's current
-	// actionable verdict. The request must include nodeId and the stateToken
-	// observed from /tiering/plan; stale tokens return 409. The leg runs
-	// detached from the request: the 202 response acknowledges admission with
-	// outcome "started", the leg is visible in /tiering/status inFlight until
-	// it converges, and its completion lands in /tiering/history.
+	// Starts one supervised executor attempt for the partition's current actionable verdict. The request
+	// must include nodeId and the stateToken observed from /tiering/plan; stale tokens return 409. The leg
+	// runs detached from the request: the 202 response acknowledges admission with outcome "started", the
+	// leg is visible in /tiering/status inFlight until it converges, and its completion lands in
+	// /tiering/history.
 	//
 	// POST /tiering/tables/{database}/{table}/partitions/{partitionId}/apply
 	ApplyTieringPartition(ctx context.Context, req *TieringApplyRequest, params ApplyTieringPartitionParams) (ApplyTieringPartitionRes, error)
@@ -39,10 +38,9 @@ type Handler interface {
 	GetTieringHistory(ctx context.Context, params GetTieringHistoryParams) (GetTieringHistoryRes, error)
 	// GetTieringPlan implements getTieringPlan operation.
 	//
-	// Returns the controller's cached per-node table snapshots. Unlike the
-	// cluster explorer endpoints, this endpoint does not query ClickHouse on
-	// demand; every table carries the reconcile timestamp, generation, and
-	// any last observation error for that cached plan.
+	// Returns the controller's cached per-node table snapshots. Unlike the cluster explorer endpoints,
+	// this endpoint does not query ClickHouse on demand; every table carries the reconcile timestamp,
+	// generation, and any last observation error for that cached plan.
 	//
 	// GET /tiering/plan
 	GetTieringPlan(ctx context.Context, params GetTieringPlanParams) (GetTieringPlanRes, error)
@@ -54,9 +52,8 @@ type Handler interface {
 	GetTieringStatus(ctx context.Context) (GetTieringStatusRes, error)
 	// ListConditions implements listConditions operation.
 	//
-	// Returns a flattened, unpaginated triage list. The list can grow with the
-	// observed cluster state, but the intended UI workload is bounded by the
-	// configured tables and nodes.
+	// Returns a flattened, unpaginated triage list. The list can grow with the observed cluster state, but
+	// the intended UI workload is bounded by the configured tables and nodes.
 	//
 	// GET /conditions
 	ListConditions(ctx context.Context, params ListConditionsParams) (ListConditionsRes, error)
@@ -74,9 +71,8 @@ type Handler interface {
 	ListMutations(ctx context.Context, params ListMutationsParams) (ListMutationsRes, error)
 	// ListNodes implements listNodes operation.
 	//
-	// Returns configured ClickHouse nodes plus request-time reachability and
-	// coarse replication health. This endpoint is intentionally unpaginated:
-	// the collection is bounded by the configured node list.
+	// Returns configured ClickHouse nodes plus request-time reachability and coarse replication health.
+	// This endpoint is intentionally unpaginated: the collection is bounded by the configured node list.
 	//
 	// GET /nodes
 	ListNodes(ctx context.Context, params ListNodesParams) (ListNodesRes, error)
@@ -88,11 +84,9 @@ type Handler interface {
 	ListOperations(ctx context.Context, params ListOperationsParams) (ListOperationsRes, error)
 	// ListPartEvents implements listPartEvents operation.
 	//
-	// Returns recent part history from system.part_log when enabled. The
-	// scan is bounded to the requested from/to window (defaulting to the
-	// last 7 days) and to the newest 1000 events per table per node. If a
-	// node is reachable but part_log is unavailable, return partial data
-	// with a capability warning.
+	// Returns recent part history from system.part_log when enabled. The scan is bounded to the requested
+	// from/to window (defaulting to the last 7 days) and to the newest 1000 events per table per node. If
+	// a node is reachable but part_log is unavailable, return partial data with a capability warning.
 	//
 	// GET /part-events
 	ListPartEvents(ctx context.Context, params ListPartEventsParams) (ListPartEventsRes, error)
@@ -104,9 +98,8 @@ type Handler interface {
 	ListReplicationQueue(ctx context.Context, params ListReplicationQueueParams) (ListReplicationQueueRes, error)
 	// ListStorageDisks implements listStorageDisks operation.
 	//
-	// Returns disk inventory across configured nodes. Unknown or unbounded
-	// remote capacity is represented with capacityKnown=false and null capacity
-	// fields rather than ClickHouse sentinel values.
+	// Returns disk inventory across configured nodes. Unknown or unbounded remote capacity is represented
+	// with capacityKnown=false and null capacity fields rather than ClickHouse sentinel values.
 	//
 	// GET /storage/disks
 	ListStorageDisks(ctx context.Context, params ListStorageDisksParams) (ListStorageDisksRes, error)
@@ -118,9 +111,8 @@ type Handler interface {
 	ListTableColumns(ctx context.Context, params ListTableColumnsParams) (ListTableColumnsRes, error)
 	// ListTablePartitions implements listTablePartitions operation.
 	//
-	// Returns logical partition placement and active operation overlays. The
-	// partitionId field is ClickHouse system.parts.partition_id verbatim and
-	// is unique only within the database/table pair.
+	// Returns logical partition placement and active operation overlays. The partitionId field is
+	// ClickHouse system.parts.partition_id verbatim and is unique only within the database/table pair.
 	//
 	// GET /tables/{database}/{table}/partitions
 	ListTablePartitions(ctx context.Context, params ListTablePartitionsParams) (ListTablePartitionsRes, error)
@@ -132,8 +124,8 @@ type Handler interface {
 	ListTableParts(ctx context.Context, params ListTablePartsParams) (ListTablePartsRes, error)
 	// ListTables implements listTables operation.
 	//
-	// Returns table inventory normalized across configured nodes. Missing
-	// database or table query filters produce an empty result set, not 404.
+	// Returns table inventory normalized across configured nodes. Missing database or table query filters
+	// produce an empty result set, not 404.
 	//
 	// GET /tables
 	ListTables(ctx context.Context, params ListTablesParams) (ListTablesRes, error)
@@ -151,11 +143,9 @@ type Handler interface {
 	ResumeTiering(ctx context.Context) (ResumeTieringRes, error)
 	// RetryTieringPartition implements retryTieringPartition operation.
 	//
-	// Re-runs one supervised executor attempt for a stalled partition. The
-	// request must include nodeId and the current stateToken from
-	// /tiering/plan; stale tokens return 409. Like apply, the leg runs
-	// detached from the request and the 202 acknowledges admission with
-	// outcome "started".
+	// Re-runs one supervised executor attempt for a stalled partition. The request must include nodeId and
+	// the current stateToken from /tiering/plan; stale tokens return 409. Like apply, the leg runs
+	// detached from the request and the 202 acknowledges admission with outcome "started".
 	//
 	// POST /tiering/tables/{database}/{table}/partitions/{partitionId}/retry
 	RetryTieringPartition(ctx context.Context, req *TieringApplyRequest, params RetryTieringPartitionParams) (RetryTieringPartitionRes, error)
