@@ -11,6 +11,9 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 
 	"github.com/ethpandaops/clickhouse-movoor/api/rest"
 	"github.com/ethpandaops/clickhouse-movoor/internal/chclient"
@@ -219,6 +222,35 @@ func TestRoutesSurfacesRESTServerError(t *testing.T) {
 	require.ErrorContains(t, err, "create api server: boom")
 	// Start must close the listener and surface the same error.
 	require.ErrorContains(t, s.Start(t.Context()), "create api server: boom")
+}
+
+// API request spans carry the operation they routed to; unmatched paths keep
+// the mux pattern.
+func TestAPISpansNamedByOperation(t *testing.T) {
+	t.Parallel()
+
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	s := &server{log: slog.New(slog.DiscardHandler), webFS: fstest.MapFS{}, state: coverageState{}}
+	routes, err := s.routes()
+	require.NoError(t, err)
+	handler := otelhttp.NewHandler(routes, "movoor.http", otelhttp.WithTracerProvider(provider))
+
+	for _, path := range []string{"/api/v1/tables/db/tbl", "/api/v1/nope"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		handler.ServeHTTP(httptest.NewRecorder(), req)
+	}
+
+	spans := recorder.Ended()
+	require.Len(t, spans, 2)
+	require.Equal(t, "GET /api/v1/tables/{database}/{table}", spans[0].Name())
+	attrs := map[string]string{}
+	for _, kv := range spans[0].Attributes() {
+		attrs[string(kv.Key)] = kv.Value.String()
+	}
+	require.Equal(t, "/api/v1/tables/{database}/{table}", attrs["http.route"])
+	require.Equal(t, "getTable", attrs["movoor.api.operation"])
+	require.Equal(t, "GET /api/", spans[1].Name())
 }
 
 func TestWriteProblemJSONEncodeFailure(t *testing.T) {
