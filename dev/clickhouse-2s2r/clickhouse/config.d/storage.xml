@@ -3,7 +3,7 @@
         <disks>
             <s3>
                 <type>s3</type>
-                <endpoint>http://minio:9000/movoor-clickhouse/clickhouse/</endpoint>
+                <endpoint>http://s3:9000/movoor-clickhouse/clickhouse/</endpoint>
                 <access_key_id>movoor</access_key_id>
                 <secret_access_key>movoorsecret</secret_access_key>
                 <metadata_path>/var/lib/clickhouse/disks/s3/</metadata_path>

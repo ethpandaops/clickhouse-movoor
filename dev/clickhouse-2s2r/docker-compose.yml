@@ -10,34 +10,35 @@ x-keeper-healthcheck: &keeper_healthcheck
   start_period: 2s
 
 services:
-  minio:
-    image: ${MINIO_IMAGE:-quay.io/minio/minio:RELEASE.2025-09-07T16-13-09Z}
-    hostname: minio
-    command:
-      - server
-      - /data
-      - --console-address
-      - :9001
+  s3:
+    image: ${S3_IMAGE:-rustfs/rustfs:1.0.7}
+    hostname: s3
     environment:
-      MINIO_ROOT_USER: movoor
-      MINIO_ROOT_PASSWORD: movoorsecret
+      RUSTFS_ACCESS_KEY: movoor
+      RUSTFS_SECRET_KEY: movoorsecret
+      RUSTFS_CONSOLE_ENABLE: "true"
     ports:
       - "9010:9000"
       - "9011:9001"
     volumes:
-      - minio-data:/data
+      - s3-data:/data
 
-  minio-init:
-    image: ${MINIO_MC_IMAGE:-quay.io/minio/mc:RELEASE.2025-08-13T08-35-41Z}
+  s3-init:
+    image: ${S3_INIT_IMAGE:-amazon/aws-cli:2.43.6}
     depends_on:
-      - minio
+      - s3
+    environment:
+      AWS_ACCESS_KEY_ID: movoor
+      AWS_SECRET_ACCESS_KEY: movoorsecret
+      AWS_DEFAULT_REGION: us-east-1
     entrypoint:
       - /bin/sh
       - -ec
     command:
       - |
-        until mc alias set local http://minio:9000 movoor movoorsecret; do sleep 1; done
-        mc mb --ignore-existing local/movoor-clickhouse
+        until aws --endpoint-url http://s3:9000 s3api list-buckets >/dev/null; do sleep 1; done
+        aws --endpoint-url http://s3:9000 s3api head-bucket --bucket movoor-clickhouse 2>/dev/null \
+          || aws --endpoint-url http://s3:9000 s3api create-bucket --bucket movoor-clickhouse
     restart: "no"
 
   keeper1:
@@ -83,7 +84,7 @@ services:
         condition: service_healthy
       keeper3:
         condition: service_healthy
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
     environment:
       CLICKHOUSE_SHARD: shard1
@@ -107,7 +108,7 @@ services:
         condition: service_healthy
       keeper3:
         condition: service_healthy
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
     environment:
       CLICKHOUSE_SHARD: shard1
@@ -131,7 +132,7 @@ services:
         condition: service_healthy
       keeper3:
         condition: service_healthy
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
     environment:
       CLICKHOUSE_SHARD: shard2
@@ -155,7 +156,7 @@ services:
         condition: service_healthy
       keeper3:
         condition: service_healthy
-      minio-init:
+      s3-init:
         condition: service_completed_successfully
     environment:
       CLICKHOUSE_SHARD: shard2
@@ -227,7 +228,7 @@ services:
     restart: "no"
 
 volumes:
-  minio-data:
+  s3-data:
   keeper1-data:
   keeper2-data:
   keeper3-data:
