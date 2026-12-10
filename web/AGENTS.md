@@ -9,7 +9,8 @@ embeds the build output (`embed.go`, `web/dist`).
 
 Run `pnpm install` at the repo root first (one workspace, one lockfile), then
 run these from `web/` (or as `pnpm --dir web <script>` from the root). Story
-tests need Chromium once: `pnpm exec playwright install chromium`.
+tests need Chromium's headless shell once:
+`pnpm exec playwright install --only-shell chromium`.
 
 ```bash
 pnpm dev             # Vite on :5173; /api proxies to localhost:8080 (BACKEND=http://host:port overrides)

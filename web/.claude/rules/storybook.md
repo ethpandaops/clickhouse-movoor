@@ -10,7 +10,9 @@ paths:
   pass its `play` function. Tag a story `test-exclude` only when it cannot run
   there, and say why.
 - Titles use the full nested path: `Components/Layout/Container`.
-- Mock the API per story with `parameters.msw.handlers`.
+- Mock the API per story in `beforeEach({ msw }) { msw.use(...handlers) }`.
+  `msw.use` prepends, so a story's handlers override the meta's.
+  `parameters.msw` is deprecated by msw-storybook-addon 3.
 - Wrap a component story in this decorator:
 
 ```tsx

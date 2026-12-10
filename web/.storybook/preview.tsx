@@ -1,5 +1,4 @@
 import type { Decorator, Preview } from '@storybook/react-vite';
-import { INITIAL_VIEWPORTS } from 'storybook/viewport';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '../src/providers/ThemeProvider';
@@ -87,12 +86,6 @@ const preview: Preview = {
     }) satisfies Decorator,
   ],
   parameters: {
-    msw: {
-      handlers: [],
-    },
-    viewport: {
-      viewports: INITIAL_VIEWPORTS,
-    },
     controls: {
       matchers: {
         color: /(background|color)$/i,

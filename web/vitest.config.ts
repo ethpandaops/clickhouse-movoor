@@ -47,8 +47,12 @@ export default defineConfig({
         // Every story is a test: it must render and pass its play function in
         // headless Chromium.
         extends: true,
+        // storybookTest does not load vite.config.ts, so stories get React
+        // Compiler here, like the unit project and the builds.
         plugins: [
           tailwindcss(),
+          react(),
+          babel({ presets: [reactCompilerPreset()] }),
           storybookTest({
             configDir: path.join(dirname, '.storybook'),
             storybookScript: 'pnpm storybook',

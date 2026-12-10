@@ -14,6 +14,7 @@
 
 ```sh
 pnpm install            # once, at the repo root
+pnpm --dir web exec playwright install --only-shell chromium   # once, for story tests
 make build WEB=1        # build the UI and binary into build/bin
 make lint test          # lint and test Go, web and the API spec
 make test-integration   # ClickHouse-backed tests against dev/clickhouse-2s2r

@@ -35,10 +35,8 @@ const expandedTestTable = {
 
 export const Populated: Story = {
   args: expandedTestTable,
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers(),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers());
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -77,10 +75,8 @@ export const PartialCollection: Story = {
   args: {
     defaultExpandedTables: ['movoor_dev.test_generic_network_month_local'],
   },
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ partial: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ partial: true }));
   },
   play: async ({ canvasElement }) => {
     await waitFor(() => {
@@ -93,10 +89,8 @@ export const DegradedReplication: Story = {
   args: {
     defaultExpandedTables: ['movoor_dev.test_generic_network_month_local'],
   },
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ degraded: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ degraded: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -115,10 +109,8 @@ export const DegradedReplication: Story = {
 
 export const TieringPaused: Story = {
   args: expandedTestTable,
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ paused: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ paused: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -135,10 +127,8 @@ export const TieringPaused: Story = {
 };
 
 export const PauseResumeRoundTrip: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ stateful: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ stateful: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -157,10 +147,8 @@ export const PauseResumeRoundTrip: Story = {
 
 export const ApplyMoveFlow: Story = {
   args: expandedTestTable,
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers(),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers());
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -178,10 +166,8 @@ export const ApplyMoveFlow: Story = {
 };
 
 export const LiveActivityDrawer: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ busy: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ busy: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -207,10 +193,8 @@ export const LiveActivityDrawer: Story = {
 };
 
 export const EnforceModeBusy: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ mode: 'enforce', busy: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ mode: 'enforce', busy: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -222,10 +206,8 @@ export const EnforceModeBusy: Story = {
 };
 
 export const TieringIssues: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ tieringIssues: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ tieringIssues: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -238,10 +220,8 @@ export const TieringIssues: Story = {
 };
 
 export const TieringUnavailable: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ tieringUnavailable: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ tieringUnavailable: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -261,10 +241,8 @@ export const TieringUnavailable: Story = {
 
 export const ApplyMoveFails: Story = {
   args: expandedTestTable,
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ applyFails: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ applyFails: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -281,10 +259,8 @@ export const ApplyMoveFails: Story = {
 };
 
 export const PauseFails: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ pauseFails: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ pauseFails: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -304,10 +280,8 @@ export const PauseFails: Story = {
 };
 
 export const DrawerUnavailable: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ drawerFails: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ drawerFails: true }));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -323,10 +297,8 @@ export const DrawerUnavailable: Story = {
 };
 
 export const Empty: Story = {
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers({ empty: true }),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers({ empty: true }));
   },
   play: async ({ canvasElement }) => {
     await waitFor(() => {
@@ -336,36 +308,34 @@ export const Empty: Story = {
 };
 
 export const RequestFailed: Story = {
-  parameters: {
-    msw: {
-      handlers: [
-        http.get('/api/v1/nodes', () =>
-          HttpResponse.json({
-            collection: {
-              collectedAt: '2026-06-08T12:00:00Z',
-              partial: false,
-              collectionDurationMs: 1,
-              nodesExpected: 0,
-              nodesResponded: 0,
-              nodesFailed: 0,
-              warnings: [],
-            },
-            items: [],
-          })
-        ),
-        http.get('/api/v1/tables', () =>
-          HttpResponse.json(
-            {
-              type: 'about:blank',
-              title: 'Service Unavailable',
-              status: 503,
-              detail: 'no configured ClickHouse node responded',
-            },
-            { status: 503 }
-          )
-        ),
-      ],
-    },
+  beforeEach({ msw }) {
+    msw.use(
+      http.get('/api/v1/nodes', () =>
+        HttpResponse.json({
+          collection: {
+            collectedAt: '2026-06-08T12:00:00Z',
+            partial: false,
+            collectionDurationMs: 1,
+            nodesExpected: 0,
+            nodesResponded: 0,
+            nodesFailed: 0,
+            warnings: [],
+          },
+          items: [],
+        })
+      ),
+      http.get('/api/v1/tables', () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: 'Service Unavailable',
+            status: 503,
+            detail: 'no configured ClickHouse node responded',
+          },
+          { status: 503 }
+        )
+      )
+    );
   },
   play: async ({ canvasElement }) => {
     await waitFor(() => {
@@ -375,10 +345,8 @@ export const RequestFailed: Story = {
 };
 
 export const LargeCluster: Story = {
-  parameters: {
-    msw: {
-      handlers: largeClusterHandlers(14),
-    },
+  beforeEach({ msw }) {
+    msw.use(...largeClusterHandlers(14));
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -394,10 +362,8 @@ export const MobileViewport: Story = {
   globals: {
     viewport: { value: 'mobile1', isRotated: false },
   },
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers(),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers());
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -412,10 +378,8 @@ export const DarkMode: Story = {
   globals: {
     themeMode: 'dark',
   },
-  parameters: {
-    msw: {
-      handlers: clusterExplorerHandlers(),
-    },
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers());
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
@@ -427,12 +391,10 @@ export const DarkMode: Story = {
 
 export const Loading: Story = {
   tags: ['test-exclude'],
-  parameters: {
-    msw: {
-      handlers: [
-        http.get('/api/v1/nodes', () => new Promise(() => undefined)),
-        http.get('/api/v1/tables', () => new Promise(() => undefined)),
-      ],
-    },
+  beforeEach({ msw }) {
+    msw.use(
+      http.get('/api/v1/nodes', () => new Promise(() => undefined)),
+      http.get('/api/v1/tables', () => new Promise(() => undefined))
+    );
   },
 };

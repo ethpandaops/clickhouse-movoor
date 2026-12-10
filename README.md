@@ -91,7 +91,9 @@ make fixture-down
 
 ## Commands
 
-Run `pnpm install` at the repo root first. `make help` lists every target.
+Run `pnpm install` at the repo root first, and
+`pnpm --dir web exec playwright install --only-shell chromium` once for the
+web story tests. `make help` lists every target.
 
 ```sh
 make build WEB=1        # build the UI and the binary into build/bin (WEB=0 embeds a placeholder UI)

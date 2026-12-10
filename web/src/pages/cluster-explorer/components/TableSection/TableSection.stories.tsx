@@ -22,11 +22,11 @@ const meta = {
       </div>
     ),
   ],
+  beforeEach({ msw }) {
+    msw.use(...clusterExplorerHandlers());
+  },
   parameters: {
     layout: 'fullscreen',
-    msw: {
-      handlers: clusterExplorerHandlers(),
-    },
     docs: {
       description: {
         component:
@@ -99,25 +99,21 @@ export const ExpandedWithNodeOpen: Story = {
 
 export const SubtreeRequestFails: Story = {
   args: { expanded: true },
-  parameters: {
-    msw: {
-      handlers: [
-        // First match wins in MSW, so the failing parts handler must precede
-        // the defaults.
-        http.get('/api/v1/tables/:database/:table/parts', () =>
-          HttpResponse.json(
-            {
-              type: 'about:blank',
-              title: 'Service Unavailable',
-              status: 503,
-              detail: 'parts collection timed out',
-            },
-            { status: 503 }
-          )
-        ),
-        ...clusterExplorerHandlers(),
-      ],
-    },
+  beforeEach({ msw }) {
+    msw.use(
+      // msw.use prepends, so this overrides the meta's default parts handler.
+      http.get('/api/v1/tables/:database/:table/parts', () =>
+        HttpResponse.json(
+          {
+            type: 'about:blank',
+            title: 'Service Unavailable',
+            status: 503,
+            detail: 'parts collection timed out',
+          },
+          { status: 503 }
+        )
+      )
+    );
   },
   play: async ({ canvasElement }) => {
     await waitFor(() => {
