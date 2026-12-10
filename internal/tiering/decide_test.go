@@ -291,6 +291,12 @@ func TestSealedHoldsAndFallbacks(t *testing.T) {
 	require.False(t, replicaMergeQueued(part, []string{"other-part"}))
 	ok, _, _ = replicaGate(TableObservation{Replica: &ReplicaObservation{}}, part)
 	require.True(t, ok)
+	ok, _, _ = replicaGate(TableObservation{}, part)
+	require.True(t, ok, "an unreplicated table has no replica health to wait for")
+	ok, reason, conditions = replicaGate(TableObservation{IsReplicated: true}, part)
+	require.False(t, ok, "a replicated table whose health could not be read must hold")
+	require.Contains(t, reason, "unreadable")
+	require.Equal(t, "replica_health_unreadable", conditions[0].Code)
 
 	obs.Replica = nil
 	obs.Mutations = []MutationObservation{{MutationID: "m1", PartsToDo: 1, LatestFailReason: "bad mutation"}}

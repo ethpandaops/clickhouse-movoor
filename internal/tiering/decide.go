@@ -529,9 +529,15 @@ func insertEvidenceCovers(obs TableObservation, window time.Duration, now time.T
 	return obs.PartLogMinTime != nil && now.Sub(*obs.PartLogMinTime) >= window
 }
 
+// replicaGate holds a partition while its replica is unhealthy, or while a
+// replicated table's health could not be read: moving blind could race a
+// queued merge or a replica that is falling behind.
 func replicaGate(obs TableObservation, partition PartitionObservation) (bool, string, []Condition) {
 	if obs.Replica == nil {
-		return true, "", nil
+		if !obs.IsReplicated {
+			return true, "", nil
+		}
+		return false, "replica health is unreadable", []Condition{NewCondition(ConditionSeverityWarning, "replica_health_unreadable", "replica health is unreadable; tiering waits for a clean read", obs.Node.ID, obs.Database, obs.Table, partition.Partition, partition.PartitionID)}
 	}
 	switch {
 	case obs.Replica.Readonly:
