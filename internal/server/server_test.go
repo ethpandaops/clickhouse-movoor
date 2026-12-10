@@ -22,6 +22,8 @@ import (
 )
 
 func TestServer(t *testing.T) {
+	t.Parallel()
+
 	webFS := fstest.MapFS{
 		"index.html":    &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
 		"assets/app.js": &fstest.MapFile{Data: []byte("console.log('hi')")},
@@ -41,8 +43,11 @@ func TestServer(t *testing.T) {
 
 	for _, tt := range serverTestCases() {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, base+tt.path, nil)
 			require.NoError(t, err)
+			req.Close = true // see getJSON
 
 			resp, err := http.DefaultClient.Do(req)
 			require.NoError(t, err)
@@ -243,6 +248,8 @@ func serverTestCases() []serverTestCase {
 }
 
 func TestServerNoRespondingNodes(t *testing.T) {
+	t.Parallel()
+
 	webFS := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
 	}
@@ -259,6 +266,8 @@ func TestServerNoRespondingNodes(t *testing.T) {
 
 	for _, path := range apiReadPaths() {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
 			got := getJSON(t, "http://"+srv.Addr()+path, http.StatusServiceUnavailable)
 			require.Equal(t, "no configured ClickHouse node responded", got["detail"])
 		})
@@ -266,6 +275,8 @@ func TestServerNoRespondingNodes(t *testing.T) {
 }
 
 func TestServerStateNotConfigured(t *testing.T) {
+	t.Parallel()
+
 	webFS := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
 	}
@@ -282,6 +293,8 @@ func TestServerStateNotConfigured(t *testing.T) {
 
 	for _, path := range apiReadPaths() {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
 			got := getJSON(t, "http://"+srv.Addr()+path, http.StatusServiceUnavailable)
 			require.Equal(t, "cluster state collector is not configured", got["detail"])
 		})
@@ -289,6 +302,8 @@ func TestServerStateNotConfigured(t *testing.T) {
 }
 
 func TestServerUnobservedWatchedTable(t *testing.T) {
+	t.Parallel()
+
 	webFS := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
 	}
@@ -308,6 +323,8 @@ func TestServerUnobservedWatchedTable(t *testing.T) {
 }
 
 func TestServerLifecycleAndSPAErrors(t *testing.T) {
+	t.Parallel()
+
 	log := slog.New(slog.DiscardHandler)
 	require.NoError(t, server.New(log, server.Config{ListenAddress: "127.0.0.1:0"}, fstest.MapFS{}, nil).Stop(t.Context()))
 	require.ErrorContains(t, server.New(log, server.Config{ListenAddress: "127.0.0.1:bad"}, fstest.MapFS{}, nil).Start(t.Context()), "listen on")
@@ -339,6 +356,8 @@ func TestServerLifecycleAndSPAErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			srv := server.New(log, server.Config{ListenAddress: "127.0.0.1:0"}, tt.webFS, nil)
 			require.NoError(t, srv.Start(t.Context()))
 			t.Cleanup(func() {
@@ -363,6 +382,8 @@ func TestServerLifecycleAndSPAErrors(t *testing.T) {
 
 //nolint:funlen // Endpoint cases stay together to share one server fixture.
 func TestServerReadAPIEndpoints(t *testing.T) {
+	t.Parallel()
+
 	webFS := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
 	}
@@ -387,6 +408,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "tables list aggregates watched table",
 			path: "/api/v1/tables?hasConditions=true",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				require.Len(t, items, 1)
 				item := jsonMap(t, items[0])
@@ -400,6 +422,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "table detail includes replica state",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				item := jsonMap(t, got["item"])
 				require.Equal(t, "uuid-a", item["uuid"])
 				require.EqualValues(t, 2, item["nodesObserved"])
@@ -412,6 +435,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "columns can filter by kind",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/columns?name=network_id",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				columns := jsonList(t, jsonMap(t, items[0])["columns"])
 				require.Len(t, columns, 1)
@@ -422,6 +446,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "partitions include placement aggregates and conditions",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/partitions?disk=default&hasConditions=true",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				require.Len(t, items, 1)
 				item := jsonMap(t, items[0])
@@ -435,6 +460,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "partitions filter by node placement",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/partitions?partitionId=p-mainnet-202601&nodeId=node-b&shard=shard1&replica=b",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 			},
 		},
@@ -442,6 +468,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "partitions filter miss by operation",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/partitions?operation=moving",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Empty(t, jsonItems(t, got))
 			},
 		},
@@ -449,6 +476,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "parts filter by byte range",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/parts?active=true&minBytesOnDisk=100&maxBytesOnDisk=1000",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				require.Len(t, items, 1)
 				require.Equal(t, "part-a", jsonMap(t, items[0])["partName"])
@@ -459,6 +487,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "parts filter by node and name",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/parts?nodeId=node-a&shard=shard1&replica=a&partitionId=p-mainnet-202601&partName=part-a&disk=default",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 			},
 		},
@@ -466,6 +495,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "detached parts count reasons",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/detached-parts?reason=broken",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 				counts := jsonMap(t, got["counts"])
 				require.EqualValues(t, 1, counts["total"])
@@ -476,6 +506,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "detached parts filter by identity",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/detached-parts?nodeId=node-a&partitionId=p-mainnet-202601&partName=detached-a&disk=default",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 			},
 		},
@@ -483,6 +514,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "operations filter by kind",
 			path: "/api/v1/operations?kind=move",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 				counts := jsonMap(t, got["counts"])
 				require.EqualValues(t, 1, counts["total"])
@@ -494,6 +526,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "operations filter by scope",
 			path: "/api/v1/operations?nodeId=node-a&database=movoor_dev&table=test_generic_network_month_local&partitionId=p-mainnet-202601",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 			},
 		},
@@ -501,6 +534,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "mutations filter failures",
 			path: "/api/v1/operations/mutations?done=false&failed=true",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 				counts := jsonMap(t, got["counts"])
 				require.EqualValues(t, 1, counts["unfinished"])
@@ -511,6 +545,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "mutations filter by id and scope",
 			path: "/api/v1/operations/mutations?nodeId=node-a&database=movoor_dev&table=test_generic_network_month_local&mutationId=0000000000",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 			},
 		},
@@ -518,6 +553,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "replication queue filters executing exceptions",
 			path: "/api/v1/operations/replication-queue?currentlyExecuting=true&hasException=true",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 				counts := jsonMap(t, got["counts"])
 				require.EqualValues(t, 1, counts["currentlyExecuting"])
@@ -529,6 +565,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "replication queue filters by type and scope",
 			path: "/api/v1/operations/replication-queue?nodeId=node-a&database=movoor_dev&table=test_generic_network_month_local&type=GET_PART",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 			},
 		},
@@ -536,6 +573,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "part events filter window and event type",
 			path: "/api/v1/part-events?from=2026-01-01T00:00:00Z&to=2026-01-01T00:00:10Z&eventType=MovePart",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 				counts := jsonMap(t, got["counts"])
 				require.EqualValues(t, 1, counts["withErrors"])
@@ -546,6 +584,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "part events filter by scope",
 			path: "/api/v1/part-events?nodeId=node-a&database=movoor_dev&table=test_generic_network_month_local&partitionId=p-mainnet-202601&partName=part-a",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				require.Len(t, jsonItems(t, got), 1)
 			},
 		},
@@ -553,6 +592,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "conditions filter severity",
 			path: "/api/v1/conditions?severity=critical",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				require.Len(t, items, 1)
 				require.Equal(t, "stuck_mutation", jsonMap(t, items[0])["code"])
@@ -563,6 +603,7 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 			name: "conditions filter by code and scope",
 			path: "/api/v1/conditions?code=split_partition&database=movoor_dev&table=test_generic_network_month_local&partitionId=p-mainnet-202601&nodeId=node-a",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				require.Len(t, items, 1)
 				require.Equal(t, "split_partition", jsonMap(t, items[0])["code"])
@@ -572,6 +613,8 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			got := getJSON(t, base+tt.path, http.StatusOK)
 			tt.assert(t, got)
 		})
@@ -579,12 +622,10 @@ func TestServerReadAPIEndpoints(t *testing.T) {
 }
 
 func TestServerAPIFilterMisses(t *testing.T) {
-	webFS := fstest.MapFS{
-		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
-	}
+	t.Parallel()
 
-	log := slog.New(slog.DiscardHandler)
-	srv := server.New(log, server.Config{ListenAddress: "127.0.0.1:0"}, webFS, newFakeState())
+	webFS := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")}}
+	srv := server.New(slog.New(slog.DiscardHandler), server.Config{ListenAddress: "127.0.0.1:0"}, webFS, newFakeState())
 
 	require.NoError(t, srv.Start(t.Context()))
 	t.Cleanup(func() {
@@ -617,6 +658,7 @@ func TestServerAPIFilterMisses(t *testing.T) {
 			name: "columns kind miss",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/columns?kind=missing",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				require.Len(t, items, 1)
 				require.Empty(t, jsonList(t, jsonMap(t, items[0])["columns"]))
@@ -633,6 +675,7 @@ func TestServerAPIFilterMisses(t *testing.T) {
 			name: "parts active false skips active part",
 			path: "/api/v1/tables/movoor_dev/test_generic_network_month_local/parts?active=false",
 			assert: func(t *testing.T, got map[string]any) {
+				t.Helper()
 				items := jsonItems(t, got)
 				require.Len(t, items, 1)
 				require.Equal(t, "part-old", jsonMap(t, items[0])["partName"])
@@ -673,12 +716,16 @@ func TestServerAPIFilterMisses(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			tt.assert(t, getJSON(t, base+tt.path, http.StatusOK))
 		})
 	}
 }
 
 func TestServerBadParametersAndMissingWatches(t *testing.T) {
+	t.Parallel()
+
 	webFS := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
 	}
@@ -723,6 +770,8 @@ func TestServerBadParametersAndMissingWatches(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			got := getJSON(t, base+tt.path, tt.status)
 			detail, ok := got["detail"].(string)
 			require.True(t, ok, "problem detail must be a string: %v", got)
@@ -733,6 +782,8 @@ func TestServerBadParametersAndMissingWatches(t *testing.T) {
 }
 
 func TestServerSortsMultiItemResponses(t *testing.T) {
+	t.Parallel()
+
 	webFS := fstest.MapFS{
 		"index.html": &fstest.MapFile{Data: []byte("<!doctype html><title>test</title>")},
 	}
@@ -762,6 +813,8 @@ func TestServerSortsMultiItemResponses(t *testing.T) {
 		"/api/v1/conditions",
 	} {
 		t.Run(path, func(t *testing.T) {
+			t.Parallel()
+
 			got := getJSON(t, base+path, http.StatusOK)
 			require.GreaterOrEqual(t, len(jsonItems(t, got)), 2)
 		})
@@ -791,6 +844,10 @@ func getJSON(t *testing.T, url string, wantStatus int) map[string]any {
 
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
 	require.NoError(t, err)
+	// Parallel subtests share one server; pooled keep-alive connections can
+	// leave a dialed-but-unused connection that stalls Server.Stop's
+	// graceful shutdown, so use one connection per request.
+	req.Close = true
 
 	resp, err := http.DefaultClient.Do(req)
 	require.NoError(t, err)
@@ -1056,8 +1113,8 @@ func (f *fakeState) CollectTables(context.Context) clusterstate.Result[clusterst
 	})
 }
 
-func (f *sortState) CollectTables(context.Context) clusterstate.Result[clusterstate.TableState] {
-	items := f.fakeState.CollectTables(context.Background()).Items
+func (f *sortState) CollectTables(ctx context.Context) clusterstate.Result[clusterstate.TableState] {
+	items := f.fakeState.CollectTables(ctx).Items
 	other := items[0]
 	other.Database = "movoor_dev"
 	other.Table = "zz_second_table"
@@ -1100,8 +1157,8 @@ func (f *fakeState) CollectTableColumns(context.Context, clusterstate.Watch) clu
 	})
 }
 
-func (f *sortState) CollectTableColumns(_ context.Context, watch clusterstate.Watch) clusterstate.Result[clusterstate.NodeColumns] {
-	items := f.fakeState.CollectTableColumns(context.Background(), watch).Items
+func (f *sortState) CollectTableColumns(ctx context.Context, watch clusterstate.Watch) clusterstate.Result[clusterstate.NodeColumns] {
+	items := f.fakeState.CollectTableColumns(ctx, watch).Items
 	other := items[0]
 	other.Node = chclient.Node{ID: "node-b", Shard: "shard1", Replica: "replica2"}
 

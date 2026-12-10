@@ -15,6 +15,8 @@ import (
 )
 
 func TestSQLObserverObserveTableSuccess(t *testing.T) {
+	t.Parallel()
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
@@ -38,6 +40,8 @@ func TestSQLObserverObserveTableSuccess(t *testing.T) {
 }
 
 func TestSQLObserverObserveTableMarksRunningMerges(t *testing.T) {
+	t.Parallel()
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
@@ -58,6 +62,8 @@ func TestSQLObserverObserveTableMarksRunningMerges(t *testing.T) {
 
 //nolint:funlen // Warning/error branches share the same observation setup.
 func TestSQLObserverObserveWarningsAndErrors(t *testing.T) {
+	t.Parallel()
+
 	settings := frontierSettings()
 	observer := NewSQLObserver(0)
 	_, err := observer.ObserveTable(t.Context(), chclient.Client{}, EffectiveWatch{Settings: nil})
@@ -117,6 +123,8 @@ func TestSQLObserverObserveWarningsAndErrors(t *testing.T) {
 }
 
 func TestSQLObserverStoragePolicyBranches(t *testing.T) {
+	t.Parallel()
+
 	observer := NewSQLObserver(time.Second)
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -146,6 +154,8 @@ func TestSQLObserverStoragePolicyBranches(t *testing.T) {
 }
 
 func TestSQLObserverRefreshPartition(t *testing.T) {
+	t.Parallel()
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()

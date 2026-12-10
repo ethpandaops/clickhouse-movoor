@@ -15,6 +15,8 @@ import (
 )
 
 func TestTieringExecutorDevClickHouse2S2R(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
 		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 with dev/clickhouse-2s2r running")
 	}
@@ -111,6 +113,8 @@ func TestTieringExecutorDevClickHouse2S2R(t *testing.T) {
 //
 //nolint:funlen // One scenario per configuration reads best as a single sequence of moves and guard checks.
 func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
 		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 with dev/clickhouse-2s2r running")
 	}
@@ -123,6 +127,8 @@ func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
 		{user: "movoor_query_finish", wantQueryStart: false},
 	} {
 		t.Run(tc.user, func(t *testing.T) {
+			t.Parallel()
+
 			pool, err := chclient.NewPool(chclient.Config{
 				DialTimeout:  5 * time.Second,
 				QueryTimeout: 30 * time.Second,
@@ -139,7 +145,7 @@ func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
 			})
 			client := pool.Clients()[0]
 			ctx := context.Background()
-			table := fmt.Sprintf("tiering_guard_%d", time.Now().UnixNano())
+			table := fmt.Sprintf("tiering_guard_%s_%d", tc.user, time.Now().UnixNano())
 
 			_, err = client.DB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS movoor_it")
 			require.NoError(t, err)

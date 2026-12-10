@@ -21,7 +21,7 @@ func (c *controller) seedNode(ctx context.Context, client chclient.Client) {
 	}
 
 	if bootObserver, ok := c.observer.(interface {
-		CaptureBootTime(context.Context, chclient.Client) (time.Time, error)
+		CaptureBootTime(ctx context.Context, client chclient.Client) (time.Time, error)
 	}); ok {
 		boot, err := bootObserver.CaptureBootTime(ctx, client)
 		if err != nil {
@@ -34,7 +34,7 @@ func (c *controller) seedNode(ctx context.Context, client chclient.Client) {
 	}
 
 	seeder, ok := c.observer.(interface {
-		SeedMovedBytesToday(context.Context, chclient.Client, []EffectiveWatch) (uint64, error)
+		SeedMovedBytesToday(ctx context.Context, client chclient.Client, watches []EffectiveWatch) (uint64, error)
 	})
 	if !ok {
 		return
@@ -61,7 +61,7 @@ func (c *controller) seedNode(ctx context.Context, client chclient.Client) {
 
 func (c *controller) guardForeignMovers(ctx context.Context, client chclient.Client, table TableObservation) bool {
 	observer, ok := c.observer.(interface {
-		ObserveForeignMoves(context.Context, chclient.Client, TableObservation, string, time.Time) (ForeignMoveObservation, error)
+		ObserveForeignMoves(ctx context.Context, client chclient.Client, table TableObservation, instanceID string, bootTime time.Time) (ForeignMoveObservation, error)
 	})
 	if !ok {
 		return true
@@ -82,7 +82,7 @@ func (c *controller) guardForeignMovers(ctx context.Context, client chclient.Cli
 	var observation ForeignMoveObservation
 	var err error
 	if observerSince, hasObserveSince := c.observer.(interface {
-		ObserveForeignMovesSince(context.Context, chclient.Client, TableObservation, string, time.Time, time.Time) (ForeignMoveObservation, error)
+		ObserveForeignMovesSince(ctx context.Context, client chclient.Client, table TableObservation, instanceID string, bootTime time.Time, since time.Time) (ForeignMoveObservation, error)
 	}); hasObserveSince {
 		observation, err = observerSince.ObserveForeignMovesSince(ctx, client, table, c.instanceID(), bootTime, since)
 	} else {
@@ -149,7 +149,7 @@ func (c *controller) markForeignGuardScanned(key string, scanStartedAt time.Time
 
 func (c *controller) maybeProbeColdPartition(ctx context.Context, client chclient.Client, table TableObservation) []Condition {
 	prober, ok := c.observer.(interface {
-		ProbeColdPartition(context.Context, chclient.Client, TableObservation, PartitionObservation) error
+		ProbeColdPartition(ctx context.Context, client chclient.Client, table TableObservation, partition PartitionObservation) error
 	})
 	if !ok {
 		return nil
@@ -228,7 +228,7 @@ func (c *controller) recordColdSideMerges(ctx context.Context, client chclient.C
 		return
 	}
 	observer, ok := c.observer.(interface {
-		CountColdSideMerges(context.Context, chclient.Client, TableObservation, time.Time) (uint64, error)
+		CountColdSideMerges(ctx context.Context, client chclient.Client, table TableObservation, since time.Time) (uint64, error)
 	})
 	if !ok || c.instrumenter == nil {
 		return

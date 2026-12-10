@@ -36,6 +36,7 @@ func (c *controller) Retry(ctx context.Context, nodeID string, database string, 
 	return c.Apply(ctx, nodeID, database, table, partitionID, stateToken)
 }
 
+//nolint:contextcheck // The leg runs under the controller's run context (legContext) so it outlives the API request; ctx only lends its trace.
 func (c *controller) Apply(ctx context.Context, nodeID string, database string, table string, partitionID string, stateToken string) (HistoryEntry, error) {
 	if err := c.ensureNotPaused(); err != nil {
 		return HistoryEntry{}, err

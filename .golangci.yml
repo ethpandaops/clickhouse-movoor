@@ -6,43 +6,74 @@ run:
 linters:
   default: none
   enable:
+    - asasalint
+    - asciicheck
     - bidichk
     - bodyclose
+    - containedctx
+    - contextcheck
     - copyloopvar
     - cyclop
+    - depguard
     - dupword
+    - durationcheck
     - errcheck
+    - errchkjson
     - errname
     - errorlint
     - exhaustive
     - exptostd
     - fatcontext
+    - forbidigo
     - funlen
+    - gocheckcompilerdirectives
+    - gochecknoinits
+    - gochecksumtype
     - gocognit
     - gocritic
+    - gomoddirectives
+    - goprintffuncname
     - gosec
     - govet
+    - iface
+    - inamedparam
     - ineffassign
     - intrange
+    - iotamixing
+    - ireturn
+    - makezero
+    - mirror
     - misspell
     - modernize
+    - nakedret
     - nestif
     - nilerr
+    - nilnesserr
+    - nilnil
     - noctx
     - nolintlint
+    - nosprintfhostport
+    - paralleltest
     - perfsprint
     - predeclared
+    - reassign
+    - recvcheck
     - revive
+    - rowserrcheck
     - sloglint
+    - spancheck
+    - sqlclosecheck
     - staticcheck
     - tagliatelle
+    - testableexamples
     - testifylint
+    - thelper
     - tparallel
     - unconvert
-    - usetesting
     - unparam
     - unused
     - usestdlibvars
+    - usetesting
     - wastedassign
     - whitespace
 
@@ -50,12 +81,63 @@ linters:
     cyclop:
       max-complexity: 30
 
+    # pkg/ holds decision packages: pure functions of their inputs, reusable
+    # outside this daemon. They take data, time and randomness from the host
+    # and never reach transport, storage or the rest of the application. The
+    # import-graph version of the same boundary is
+    # internal/testutil/importguard/boundary_test.go.
+    depguard:
+      rules:
+        decision-packages:
+          files:
+            - "**/pkg/**"
+          deny:
+            - pkg: github.com/ethpandaops/clickhouse-movoor/internal
+              desc: pkg/ must not import application code
+            - pkg: github.com/ethpandaops/clickhouse-movoor/api
+              desc: pkg/ must not import generated API types
+            - pkg: net/http
+              desc: pkg/ must not bind to HTTP transport
+            - pkg: database/sql
+              desc: pkg/ takes typed values, not database handles
+
+    # Decision packages read no clock and roll no dice: the host passes time in
+    # and gets timestamps back, so every decision replays exactly.
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^time\.Now$
+          msg: pass time into decisions; never read the process clock
+        - pattern: ^time\.(Since|Until)$
+          msg: derive durations from input timestamps, not the process clock
+        - pattern: ^time\.(After|AfterFunc|Sleep|NewTimer|NewTicker|Tick)$
+          msg: decisions never sleep or schedule; return deadlines to the host
+        - pattern: ^rand\..*$
+          msg: decisions are deterministic; take randomness as an input
+
     funlen:
       lines: 100
       statements: 50
 
     gocognit:
       min-complexity: 20
+
+    # Constructors return concrete types; consumers declare the interfaces
+    # they need. Interfaces defined elsewhere stay allowed: ogen's response
+    # sum types (the generated Handler requires them), OpenTelemetry's
+    # tracer, sampler and instrument types, sqlmock's mock, and
+    # tiering.Instrumenter, which the ops server hands to the controller.
+    ireturn:
+      allow:
+        - anon
+        - empty
+        - error
+        - generic
+        - stdlib
+        - github.com/ethpandaops/clickhouse-movoor/api/rest\.
+        - go.opentelemetry.io/otel/
+        - github.com/DATA-DOG/go-sqlmock\.
+        - github.com/ethpandaops/clickhouse-movoor/internal/tiering\.Instrumenter$
 
     errcheck:
       check-type-assertions: true
@@ -70,6 +152,7 @@ linters:
       rules:
         - name: unexported-return
           disabled: true
+        - name: exported
 
     govet:
       enable-all: true
@@ -83,6 +166,8 @@ linters:
       require-explanation: true
       require-specific: true
 
+    # Loggers are injected, never global; use the Context variants when a
+    # context is in scope.
     sloglint:
       no-global: all
       context: scope
@@ -93,7 +178,16 @@ linters:
 
   exclusions:
     paths:
-      - api/generated
+      - api/rest
+    rules:
+      # Host code owns clocks, timers and randomness; only pkg/ is restricted,
+      # and its tests may build their own time.
+      - path-except: ^pkg/
+        linters:
+          - forbidigo
+      - path: _test\.go$
+        linters:
+          - forbidigo
     presets:
       - comments
       - common-false-positives

@@ -7,6 +7,8 @@ import (
 )
 
 func TestParseLayoutAndPartitions(t *testing.T) {
+	t.Parallel()
+
 	frontier := DefaultTierSettings()
 	frontier.Age = AgeSettings{Basis: AgeBasisFrontier, Field: "block_number", KeepLast: 100}
 	layout, err := ParseLayout("db", "tbl", "(network_id, intDiv(block_number, 5000000))", frontier)
@@ -61,6 +63,8 @@ func TestParseLayoutAndPartitions(t *testing.T) {
 }
 
 func TestParseLayoutErrors(t *testing.T) {
+	t.Parallel()
+
 	settings := DefaultTierSettings()
 	settings.Age = AgeSettings{Basis: AgeBasisFrontier, Field: "block_number", KeepLast: 1}
 	for _, tt := range []struct {
@@ -86,6 +90,8 @@ func TestParseLayoutErrors(t *testing.T) {
 }
 
 func TestPartitionLiteralSyntaxAndTupleParser(t *testing.T) {
+	t.Parallel()
+
 	require.NoError(t, ValidatePartitionLiteralSyntax("plain string, even with commas"))
 	require.NoError(t, ValidatePartitionLiteralSyntax("('a,b',0)"))
 	require.Error(t, ValidatePartitionLiteralSyntax(""))
@@ -105,6 +111,8 @@ func TestPartitionLiteralSyntaxAndTupleParser(t *testing.T) {
 }
 
 func TestSplitTopLevelAndIdentifiers(t *testing.T) {
+	t.Parallel()
+
 	parts, err := splitTopLevel("a, intDiv(block_number, 100), toYYYYMM(ts, 'UTC')")
 	require.NoError(t, err)
 	require.Equal(t, []string{"a", "intDiv(block_number, 100)", "toYYYYMM(ts, 'UTC')"}, parts)

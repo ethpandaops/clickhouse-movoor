@@ -13,6 +13,8 @@ import (
 )
 
 func TestCollectorDevClickHouse2S2R(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
 		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 with dev/clickhouse-2s2r running")
 	}
@@ -107,6 +109,8 @@ func TestCollectorDevClickHouse2S2R(t *testing.T) {
 }
 
 func TestValidateWatchesRejectsDistributedTables(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
 		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 with dev/clickhouse-2s2r running")
 	}

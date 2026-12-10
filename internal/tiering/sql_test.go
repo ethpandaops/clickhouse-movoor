@@ -7,6 +7,8 @@ import (
 )
 
 func TestSQLQuotingAndDiskHelpers(t *testing.T) {
+	t.Parallel()
+
 	require.Equal(t, "`a``b`", QuoteIdent("a`b"))
 	require.Equal(t, "`db`.`tbl`", QuoteQualified("db", "tbl"))
 	require.Equal(t, "'it''s'", QuoteString("it's"))
@@ -19,6 +21,8 @@ func TestSQLQuotingAndDiskHelpers(t *testing.T) {
 }
 
 func TestQuoteStringRoundTripsThroughParser(t *testing.T) {
+	t.Parallel()
+
 	// The emitter and our query_log parser must agree: what QuoteString
 	// renders, readSQLString must recover verbatim — including backslashes,
 	// which ClickHouse interprets inside string literals.

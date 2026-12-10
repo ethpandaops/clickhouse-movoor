@@ -17,6 +17,8 @@ import (
 // dateTime64MicrosParam. SQL lives in string literals where the type system
 // cannot see, so the invariant is enforced by scanning the source.
 func TestMicrosecondPredicatesUseExplicitPrecision(t *testing.T) {
+	t.Parallel()
+
 	bare := regexp.MustCompile(`_microseconds\s*(>=|>|<=|<)\s*\?`)
 
 	files, err := filepath.Glob("*.go")

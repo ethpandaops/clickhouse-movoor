@@ -219,6 +219,8 @@ func TestReconcileLoopWaitsReplicaPhaseOffset(t *testing.T) {
 }
 
 func TestRecordColdSideMergesSkipsUnreadablePartLogAndPreservesCheckpoint(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 11, 0, 0, 0, 0, time.UTC)
 	settings := frontierSettings()
 	table := TableObservation{
@@ -267,6 +269,8 @@ func TestRecordColdSideMergesSkipsUnreadablePartLogAndPreservesCheckpoint(t *tes
 }
 
 func TestForeignGuardAdvancesHistoricalScanCursor(t *testing.T) {
+	t.Parallel()
+
 	boot := time.Date(2026, 6, 11, 0, 0, 0, 0, time.UTC)
 	observer := &recordingForeignObserver{move: ForeignMoveObservation{ForeignActivity: true, Message: "manual"}}
 	c := &controller{

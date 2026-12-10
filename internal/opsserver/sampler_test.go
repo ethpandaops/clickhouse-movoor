@@ -37,6 +37,8 @@ func unsampledParent() trace.SpanContext {
 }
 
 func TestNewSamplerAlwaysSampleOverride(t *testing.T) {
+	t.Parallel()
+
 	sampler := newSampler(0.000001, []string{"tiering.action"})
 
 	tests := []struct {
@@ -72,6 +74,8 @@ func TestNewSamplerAlwaysSampleOverride(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			result := sampler.ShouldSample(samplingParams(tt.span, tt.parent))
 			require.Equal(t, tt.decision, result.Decision)
 		})
@@ -79,6 +83,8 @@ func TestNewSamplerAlwaysSampleOverride(t *testing.T) {
 }
 
 func TestSpanNameSamplerDescription(t *testing.T) {
+	t.Parallel()
+
 	sampler := spanNameSampler{
 		names:    map[string]struct{}{"tiering.action": {}},
 		fallback: sdktrace.NeverSample(),
@@ -87,6 +93,8 @@ func TestSpanNameSamplerDescription(t *testing.T) {
 }
 
 func TestNewSamplerRatioZeroDisablesOverride(t *testing.T) {
+	t.Parallel()
+
 	sampler := newSampler(0, []string{"tiering.action"})
 
 	result := sampler.ShouldSample(samplingParams("tiering.action", trace.SpanContext{}))
@@ -94,6 +102,8 @@ func TestNewSamplerRatioZeroDisablesOverride(t *testing.T) {
 }
 
 func TestNewSamplerNoAllowlistIsPlainParentBased(t *testing.T) {
+	t.Parallel()
+
 	sampler := newSampler(1, nil)
 
 	result := sampler.ShouldSample(samplingParams("tiering.action", unsampledParent()))

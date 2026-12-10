@@ -25,6 +25,8 @@ import (
 )
 
 func TestServerHealthMetricsAndInstrumentation(t *testing.T) {
+	t.Parallel()
+
 	store := tiering.NewStore(10)
 	store.Publish(tiering.TablePlan{
 		NodeID:       "node-a",
@@ -130,6 +132,8 @@ func TestServerHealthMetricsAndInstrumentation(t *testing.T) {
 }
 
 func TestServerNilAndHelpers(t *testing.T) {
+	t.Parallel()
+
 	var srv *Server
 	require.Nil(t, srv.TieringInstrumenter())
 	srv.SetTieringStore(tiering.NewStore(1))
@@ -162,6 +166,8 @@ func TestServerNilAndHelpers(t *testing.T) {
 }
 
 func TestServerDefaultsAndErrorPaths(t *testing.T) {
+	t.Parallel()
+
 	srv, err := New(nil, Config{})
 	require.NoError(t, err)
 	require.Equal(t, "default", srv.cfg.InstanceID)
@@ -200,6 +206,7 @@ func TestServerDefaultsAndErrorPaths(t *testing.T) {
 	srv.handleHealth(failingResponseWriter{}, newHealthRequest(t))
 }
 
+//nolint:paralleltest // swaps package-level constructor hooks (newPrometheusReader, newOTLPTraceExporter, newTieringMetricsFn, startRuntimeMetrics) that New reads.
 func TestServerConstructorInjectedErrors(t *testing.T) {
 	oldPrometheusReader := newPrometheusReader
 	oldTraceExporter := newOTLPTraceExporter
@@ -240,6 +247,7 @@ func TestServerConstructorInjectedErrors(t *testing.T) {
 	require.ErrorContains(t, err, "runtime failed")
 }
 
+//nolint:paralleltest // swaps package-level constructor hooks and installs the global otel tracer provider.
 func TestServerNewWithTracingAndStoreCallback(t *testing.T) {
 	oldTraceExporter := newOTLPTraceExporter
 	oldTieringMetrics := newTieringMetricsFn
@@ -268,6 +276,7 @@ func TestServerNewWithTracingAndStoreCallback(t *testing.T) {
 	require.NoError(t, srv.Stop(t.Context()))
 }
 
+//nolint:paralleltest // swaps the package-level shutdownHTTPServer hook that Stop reads.
 func TestServerStopInjectedErrors(t *testing.T) {
 	oldShutdownHTTPServer := shutdownHTTPServer
 	t.Cleanup(func() { shutdownHTTPServer = oldShutdownHTTPServer })
@@ -282,6 +291,7 @@ func TestServerStopInjectedErrors(t *testing.T) {
 	require.ErrorContains(t, (&Server{tracer: errShutdowner{err: errors.New("tracer shutdown failed")}}).Stop(t.Context()), "tracer shutdown failed")
 }
 
+//nolint:paralleltest // newTracerProvider installs the global otel tracer provider.
 func TestTracingProvider(t *testing.T) {
 	t.Cleanup(func() {
 		otel.SetTracerProvider(nooptrace.NewTracerProvider())
@@ -290,13 +300,11 @@ func TestTracingProvider(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, provider)
 	require.NoError(t, provider.Shutdown(t.Context()))
-
-	provider, err = newTracerProvider(Config{}, nil)
-	require.NoError(t, err)
-	require.Nil(t, provider)
 }
 
 func TestTieringMetricsCreationErrorsAndNilStores(t *testing.T) {
+	t.Parallel()
+
 	names := []string{
 		"movoor.tiering.reconciles",
 		"movoor.tiering.reconcile.duration",

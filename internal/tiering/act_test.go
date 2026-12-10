@@ -78,6 +78,8 @@ func (f fakeMoveObserver) CheckOptimizeFreeSpace(context.Context, chclient.Clien
 }
 
 func TestExecutorApplyTierSuccess(t *testing.T) {
+	t.Parallel()
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
@@ -99,6 +101,8 @@ func TestExecutorApplyTierSuccess(t *testing.T) {
 }
 
 func TestExecutorApplyOneStatementPerLeg(t *testing.T) {
+	t.Parallel()
+
 	for _, tt := range []struct {
 		name       string
 		decision   Decision
@@ -148,6 +152,8 @@ func TestExecutorApplyOneStatementPerLeg(t *testing.T) {
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			db, mock, err := sqlmock.New()
 			require.NoError(t, err)
 			defer db.Close()
@@ -170,6 +176,8 @@ func TestExecutorApplyOneStatementPerLeg(t *testing.T) {
 }
 
 func TestExecutorApplyErrorsAndTimeouts(t *testing.T) {
+	t.Parallel()
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
@@ -218,6 +226,8 @@ func TestExecutorApplyErrorsAndTimeouts(t *testing.T) {
 func onColdDisk(disk string) bool { return disk == "s3_cache" }
 
 func TestMoveAlreadyMovedAndClassifiers(t *testing.T) {
+	t.Parallel()
+
 	require.True(t, isNoopOptimize(&clickhouse.Exception{Code: 388, Message: "already merged"}))
 	require.False(t, isNoopOptimize(errors.New("plain")))
 	require.True(t, isAlreadyMoved(&clickhouse.Exception{Code: 479, Message: "All parts are already on disk 's3_cache'"}))
@@ -253,6 +263,8 @@ func TestMoveAlreadyMovedAndClassifiers(t *testing.T) {
 
 //nolint:funlen // Verify edge cases stay together to keep the convergence invariants visible.
 func TestVerifyPartHashes(t *testing.T) {
+	t.Parallel()
+
 	baseline := []PartHash{{Name: "p1", Hash: "h1", Disk: "default"}}
 	cold := onColdDisk
 	require.NoError(t, verifyPartHashes(baseline, []PartHash{{Name: "p1", Hash: "h1", Disk: "s3_cache"}}, cold))
@@ -352,6 +364,8 @@ func (f fakeInsertObserver) CountInsertsSince(context.Context, chclient.Client, 
 }
 
 func TestExecutorAbortsOnFreshInserts(t *testing.T) {
+	t.Parallel()
+
 	observer := fakeInsertObserver{
 		fakeRefreshObserver: &fakeRefreshObserver{partitions: []PartitionObservation{
 			{PartitionID: "pid", ActiveParts: 2, Disks: []DiskPart{{Disk: "default", Parts: 2}}},
@@ -377,6 +391,8 @@ func TestExecutorAbortsOnFreshInserts(t *testing.T) {
 }
 
 func TestOrderOldestFirst(t *testing.T) {
+	t.Parallel()
+
 	frontier := TableObservation{
 		Layout: TableLayout{Basis: AgeBasisFrontier},
 		Partitions: []PartitionObservation{

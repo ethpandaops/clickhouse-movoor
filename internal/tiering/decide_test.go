@@ -12,6 +12,8 @@ import (
 )
 
 func TestDecideTableAndPartitionScenarios(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 	obs := frontierObservation(now)
 
@@ -35,6 +37,8 @@ func TestDecideTableAndPartitionScenarios(t *testing.T) {
 }
 
 func TestDecideHotLegSelection(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 	obs := frontierObservation(now)
 	hot := obs.Partitions[2] // "hot-old": age-eligible, sealed, all on default
@@ -60,6 +64,8 @@ func TestDecideHotLegSelection(t *testing.T) {
 }
 
 func TestDecideHoldsMergeInFlight(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 	obs := frontierObservation(now)
 	hot := obs.Partitions[2] // "hot-old": age-eligible, sealed, all on default
@@ -83,6 +89,8 @@ func TestDecideHoldsMergeInFlight(t *testing.T) {
 }
 
 func TestDecideOptimizeOnColdMatrix(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 10, 12, 0, 0, 0, time.UTC)
 	obs := frontierObservation(now)
 	obs.Settings.OptimizeOn = OptimizeOnCold
@@ -120,6 +128,8 @@ func TestDecideOptimizeOnColdMatrix(t *testing.T) {
 }
 
 func TestDecideTableCriticalConditionDisables(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now()
 	obs := frontierObservation(now)
 	obs.Conditions = []Condition{
@@ -138,6 +148,8 @@ func TestDecideTableCriticalConditionDisables(t *testing.T) {
 }
 
 func TestDecideSplitStrategies(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now()
 	obs := frontierObservation(now)
 	split := obs.Partitions[1]
@@ -182,6 +194,8 @@ func TestDecideSplitStrategies(t *testing.T) {
 }
 
 func TestAgeEligibilityPartitionTime(t *testing.T) {
+	t.Parallel()
+
 	now := time.Date(2026, 6, 10, 0, 0, 0, 0, time.UTC)
 	obs := timeObservation(now, "toYYYYMM", "202604")
 	eligible, reason := ageEligible(obs, obs.Partitions[0], now)
@@ -241,6 +255,8 @@ func TestAgeEligibilityPartitionTime(t *testing.T) {
 
 //nolint:funlen // Sealed-gate fixtures stay together so hold precedence remains visible.
 func TestSealedHoldsAndFallbacks(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now()
 	obs := frontierObservation(now)
 	part := obs.Partitions[2]
@@ -421,6 +437,8 @@ func TestSealedHoldsAndFallbacks(t *testing.T) {
 }
 
 func TestParseTimeHelpers(t *testing.T) {
+	t.Parallel()
+
 	_, err := parseYYYYMM("202613")
 	require.Error(t, err)
 	_, err = parseYYYYMMDD("20260299")
@@ -496,6 +514,8 @@ func sealedTriple(obs TableObservation, partition PartitionObservation, quietFor
 }
 
 func TestFrontierOverflowRefusesEligibility(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now().UTC()
 	obs := frontierObservation(now)
 	hostile := obs.Partitions[2]

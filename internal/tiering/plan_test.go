@@ -9,6 +9,8 @@ import (
 )
 
 func TestStorePlanStatusHistoryAndTokens(t *testing.T) {
+	t.Parallel()
+
 	store := NewStore(2)
 	now := time.Now()
 	v1 := Verdict{NodeID: "n2", Database: "db", Table: "b", PartitionID: "p2", Token: "tok2", Decision: DecisionTier}

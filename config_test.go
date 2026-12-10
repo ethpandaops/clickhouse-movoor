@@ -320,6 +320,8 @@ tiering:
 }
 
 func TestResolveTieringMarshalError(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	cfg.Watches = []WatchConfig{{Database: "db", Table: "tbl", Tier: yaml.Node{Kind: yaml.Kind(99)}}}
 	err := cfg.ResolveTiering()

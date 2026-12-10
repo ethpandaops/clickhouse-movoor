@@ -19,6 +19,8 @@ import (
 )
 
 func TestServerDevClickHouse2S2RReadAPI(t *testing.T) {
+	t.Parallel()
+
 	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
 		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 to run ClickHouse-backed integration tests")
 	}

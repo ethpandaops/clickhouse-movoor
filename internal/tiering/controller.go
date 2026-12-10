@@ -58,7 +58,7 @@ type controller struct {
 	executor         Actuator
 	instrumenter     Instrumenter
 	store            *Store
-	runCtx           context.Context
+	runCtx           context.Context //nolint:containedctx // Start's lifetime: legs dispatched from API calls must outlive the request and stop with the controller.
 	cancel           context.CancelFunc
 	wg               sync.WaitGroup
 	mu               sync.Mutex
@@ -78,7 +78,7 @@ type controller struct {
 	observeSlots     map[string]chan struct{}
 }
 
-func New(log *slog.Logger, clients []chclient.Client, cfg ControllerConfig) Controller {
+func New(log *slog.Logger, clients []chclient.Client, cfg ControllerConfig) *controller {
 	if log == nil {
 		log = slog.Default()
 	}

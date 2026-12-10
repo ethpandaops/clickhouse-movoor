@@ -70,12 +70,12 @@ type TieringController interface {
 
 // New constructs a Server that serves webFS as a single-page application and
 // exposes a small JSON API under /api/v1.
-func New(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader) Server {
+func New(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader) *server {
 	return NewWithTiering(log, cfg, webFS, state, nil, nil)
 }
 
 // NewWithTiering constructs a Server with tiering plan/control APIs enabled.
-func NewWithTiering(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader, tieringController TieringController, tieringStore *tiering.Store) Server {
+func NewWithTiering(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader, tieringController TieringController, tieringStore *tiering.Store) *server {
 	return &server{
 		log:          log.With(slog.String("component", "server")),
 		cfg:          cfg,

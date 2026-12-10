@@ -55,6 +55,7 @@ func TestNewLogger(t *testing.T) {
 	require.NotNil(t, newLogger(&level, "unknown", false))
 }
 
+//nolint:paralleltest // swaps the process-wide os.Args and main() replaces the slog default logger.
 func TestMainVersionCommand(t *testing.T) {
 	oldArgs := os.Args
 	t.Cleanup(func() { os.Args = oldArgs })
@@ -90,6 +91,7 @@ func TestMainWith(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // swaps the process-wide os.Args.
 func TestRunVersionCommand(t *testing.T) {
 	oldArgs := os.Args
 	t.Cleanup(func() { os.Args = oldArgs })
@@ -98,6 +100,7 @@ func TestRunVersionCommand(t *testing.T) {
 	require.NoError(t, run())
 }
 
+//nolint:paralleltest // swaps the process-wide os.Args.
 func TestRunConfigError(t *testing.T) {
 	oldArgs := os.Args
 	t.Cleanup(func() { os.Args = oldArgs })
@@ -106,6 +109,7 @@ func TestRunConfigError(t *testing.T) {
 	require.ErrorContains(t, run(), "load config")
 }
 
+//nolint:paralleltest // swaps the process-wide os.Args and run() replaces the slog default logger.
 func TestRunApplicationStartsWithUnavailableClickHouse(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte(`
@@ -136,6 +140,7 @@ frontend:
 	require.NotContains(t, err.Error(), "validate watches")
 }
 
+//nolint:paralleltest // swaps os.Args and the package-level loadConfigForRun hook.
 func TestRunApplicationInitError(t *testing.T) {
 	oldLoad := loadConfigForRun
 	t.Cleanup(func() { loadConfigForRun = oldLoad })
@@ -161,6 +166,7 @@ func TestRunApplicationInitError(t *testing.T) {
 	require.ErrorContains(t, run(), "init clickhouse-movoor")
 }
 
+//nolint:paralleltest // swaps os.Args and the package-level loadConfigForRun hook.
 func TestRunRejectsLoadedInvalidLogLevel(t *testing.T) {
 	oldLoad := loadConfigForRun
 	t.Cleanup(func() { loadConfigForRun = oldLoad })
@@ -242,6 +248,7 @@ func TestDiscoverConfigPathUserHomeError(t *testing.T) {
 	require.Empty(t, discoverConfigPath())
 }
 
+//nolint:paralleltest // overrides the package-level version, commit and date variables.
 func TestVersionCommand(t *testing.T) {
 	oldVersion, oldCommit, oldDate := version, commit, date
 	t.Cleanup(func() {

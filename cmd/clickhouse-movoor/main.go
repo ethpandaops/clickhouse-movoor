@@ -126,7 +126,7 @@ func newLogger(level *slog.LevelVar, format string, addSource bool) *slog.Logger
 		}))
 	}
 
-	return slog.New(tint.NewHandler(os.Stdout, &tint.Options{
+	return slog.New(tint.NewTextHandler(os.Stdout, &tint.Options{
 		Level:     level,
 		AddSource: addSource,
 	}))

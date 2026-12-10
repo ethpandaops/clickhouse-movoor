@@ -45,11 +45,11 @@ type clickHouseCloser interface {
 }
 
 type opsLifecycle interface {
-	Start(context.Context) error
-	Stop(context.Context) error
+	Start(ctx context.Context) error
+	Stop(ctx context.Context) error
 	TieringInstrumenter() tiering.Instrumenter
-	SetTieringStore(*tiering.Store)
-	SetClickHouseStatus(opsserver.ClickHouseStatus)
+	SetTieringStore(store *tiering.Store)
+	SetClickHouseStatus(status opsserver.ClickHouseStatus)
 }
 
 var getWebFS = web.GetFS
@@ -155,7 +155,7 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	if ctx.Err() != nil {
-		return a.shutdown()
+		return a.shutdown(ctx)
 	}
 	// HTTP listeners bind first; the tiering controller starts LAST because
 	// it is the only component that writes (enforce-mode reconcilers issue
@@ -167,17 +167,17 @@ func (a *App) Run(ctx context.Context) error {
 	// same instance tag).
 	if a.ops != nil {
 		if startErr := a.ops.Start(runCtx); startErr != nil {
-			return errors.Join(fmt.Errorf("start ops server: %w", startErr), a.shutdown())
+			return errors.Join(fmt.Errorf("start ops server: %w", startErr), a.shutdown(ctx))
 		}
 	}
 	if a.server != nil {
 		if startErr := a.server.Start(runCtx); startErr != nil {
-			return errors.Join(fmt.Errorf("start server: %w", startErr), a.shutdown())
+			return errors.Join(fmt.Errorf("start server: %w", startErr), a.shutdown(ctx))
 		}
 	}
 	if a.tiering != nil {
 		if startErr := a.tiering.Start(runCtx); startErr != nil {
-			return errors.Join(fmt.Errorf("start tiering controller: %w", startErr), a.shutdown())
+			return errors.Join(fmt.Errorf("start tiering controller: %w", startErr), a.shutdown(ctx))
 		}
 	}
 
@@ -185,11 +185,14 @@ func (a *App) Run(ctx context.Context) error {
 	<-ctx.Done()
 	cancelRun()
 	waitForClickHouseHealthMonitor(healthMonitorDone)
-	return a.shutdown()
+	return a.shutdown(ctx)
 }
 
-func (a *App) shutdown() error {
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+// shutdown stops every component within shutdownTimeout. Run's context is
+// usually cancelled by then, so the deadline starts from a context that keeps
+// its values (trace, logger attributes) but not its cancellation.
+func (a *App) shutdown(ctx context.Context) error {
+	shutdownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownTimeout)
 	defer cancel()
 
 	a.log.InfoContext(shutdownCtx, "shutting down")
