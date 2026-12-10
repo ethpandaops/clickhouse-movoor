@@ -144,7 +144,7 @@ export function ClusterExplorerPage({
   // Deep-link target from the activity drawer: the partition row to scroll to
   // and flash once the tree has expanded around it.
   const [flashKey, setFlashKey] = useState<string | null>(null);
-  const flashTimer = useRef<number | undefined>(undefined);
+  const flashTimerRef = useRef<number | undefined>(undefined);
   const jumpToPartition = (database: string, table: string, nodeId: string, partitionId: string): void => {
     const tableKeyValue = `${database}.${table}`;
     const nodeKeyValue = nodeKey(tableKeyValue, nodeId);
@@ -152,8 +152,8 @@ export function ClusterExplorerPage({
     setExpandedTables(current => new Set(current).add(tableKeyValue));
     setExpandedNodes(current => new Set(current).add(nodeKeyValue));
     setFlashKey(partitionKeyValue);
-    window.clearTimeout(flashTimer.current);
-    flashTimer.current = window.setTimeout(() => setFlashKey(null), 2_600);
+    window.clearTimeout(flashTimerRef.current);
+    flashTimerRef.current = window.setTimeout(() => setFlashKey(null), 2_600);
   };
   const operationsQuery = useQuery({
     ...listOperationsOptions(),
@@ -172,8 +172,8 @@ export function ClusterExplorerPage({
   // that token the row is stale (the leg ran but the refetch has not landed),
   // so its action button stays disabled; a failed apply re-enables it and
   // surfaces the rejection reason next to the button.
-  const [awaitingRefresh, setAwaitingRefresh] = useState<ReadonlyMap<string, string>>(new Map());
-  const [applyErrors, setApplyErrors] = useState<ReadonlyMap<string, string>>(new Map());
+  const [awaitingRefresh, setAwaitingRefresh] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const [applyErrors, setApplyErrors] = useState<ReadonlyMap<string, string>>(() => new Map());
   const applyMutation = useMutation({
     ...applyTieringPartitionMutation(),
     meta: { errorHandled: true },

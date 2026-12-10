@@ -31,7 +31,7 @@ var (
 )
 
 type shutdowner interface {
-	Shutdown(context.Context) error
+	Shutdown(ctx context.Context) error
 }
 
 type telemetryBundle struct {
@@ -57,12 +57,12 @@ func newTelemetry(cfg Config) (telemetryBundle, error) {
 		sdkmetric.WithReader(exporter),
 		sdkmetric.WithResource(res),
 	)
-	tracerProvider, err := newTracerProvider(cfg, res)
-	if err != nil {
-		return telemetryBundle{}, err
-	}
 	var tracerShutdown shutdowner
-	if tracerProvider != nil {
+	if cfg.TracingEndpoint != "" {
+		tracerProvider, tracerErr := newTracerProvider(cfg, res)
+		if tracerErr != nil {
+			return telemetryBundle{}, tracerErr
+		}
 		tracerShutdown = tracerProvider
 	}
 	if runtimeErr := startRuntimeMetrics(runtime.WithMeterProvider(provider)); runtimeErr != nil {
@@ -77,9 +77,6 @@ func newTelemetry(cfg Config) (telemetryBundle, error) {
 }
 
 func newTracerProvider(cfg Config, res *resource.Resource) (*sdktrace.TracerProvider, error) {
-	if cfg.TracingEndpoint == "" {
-		return nil, nil
-	}
 	// Clamp to the valid range only: an explicit 0 is a legitimate "record
 	// no samples" and must not be coerced back to sampling everything.
 	ratio := min(max(cfg.TraceSampleRatio, 0), 1)

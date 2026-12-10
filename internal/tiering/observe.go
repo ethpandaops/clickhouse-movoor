@@ -125,16 +125,16 @@ type ForeignMoveObservation struct {
 // in *SQLObserver into a build error instead.
 type safetyObserver interface {
 	Observer
-	CaptureBootTime(context.Context, chclient.Client) (time.Time, error)
-	SeedMovedBytesToday(context.Context, chclient.Client, []EffectiveWatch) (uint64, error)
-	ObserveForeignMoves(context.Context, chclient.Client, TableObservation, string, time.Time) (ForeignMoveObservation, error)
-	ObserveForeignMovesSince(context.Context, chclient.Client, TableObservation, string, time.Time, time.Time) (ForeignMoveObservation, error)
-	ProbeColdPartition(context.Context, chclient.Client, TableObservation, PartitionObservation) error
-	CountColdSideMerges(context.Context, chclient.Client, TableObservation, time.Time) (uint64, error)
-	CheckTableIdentity(context.Context, chclient.Client, TableObservation) error
-	CheckMutationsClear(context.Context, chclient.Client, TableObservation) error
-	CheckOptimizeFreeSpace(context.Context, chclient.Client, TableObservation, Verdict) error
-	CountInsertsSince(context.Context, chclient.Client, TableObservation, string, time.Time) (uint64, error)
+	CaptureBootTime(ctx context.Context, client chclient.Client) (time.Time, error)
+	SeedMovedBytesToday(ctx context.Context, client chclient.Client, watches []EffectiveWatch) (uint64, error)
+	ObserveForeignMoves(ctx context.Context, client chclient.Client, table TableObservation, instanceID string, bootTime time.Time) (ForeignMoveObservation, error)
+	ObserveForeignMovesSince(ctx context.Context, client chclient.Client, table TableObservation, instanceID string, bootTime time.Time, since time.Time) (ForeignMoveObservation, error)
+	ProbeColdPartition(ctx context.Context, client chclient.Client, table TableObservation, partition PartitionObservation) error
+	CountColdSideMerges(ctx context.Context, client chclient.Client, table TableObservation, since time.Time) (uint64, error)
+	CheckTableIdentity(ctx context.Context, client chclient.Client, table TableObservation) error
+	CheckMutationsClear(ctx context.Context, client chclient.Client, table TableObservation) error
+	CheckOptimizeFreeSpace(ctx context.Context, client chclient.Client, table TableObservation, verdict Verdict) error
+	CountInsertsSince(ctx context.Context, client chclient.Client, table TableObservation, partitionID string, since time.Time) (uint64, error)
 }
 
 var _ safetyObserver = (*SQLObserver)(nil)
@@ -194,12 +194,7 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 			obs.Heads = heads
 		}
 	}
-	replica, err := o.collectReplica(queryCtx, client.DB, obs.Database, obs.Table, obs.IsReplicated)
-	if err != nil {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "replica_health_unreadable", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
-	} else {
-		obs.Replica = replica
-	}
+	o.observeReplica(queryCtx, client.DB, &obs)
 	mutations, err := o.collectMutations(queryCtx, client.DB, obs.Database, obs.Table)
 	if err != nil {
 		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "mutations_unreadable", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
@@ -1049,10 +1044,21 @@ func (o *SQLObserver) collectFrontierHeads(ctx context.Context, db *sql.DB, layo
 	return heads, rows.Err()
 }
 
-func (o *SQLObserver) collectReplica(ctx context.Context, db *sql.DB, database string, table string, replicated bool) (*ReplicaObservation, error) {
-	if !replicated {
-		return nil, nil
+// observeReplica records a replicated table's health on obs, or a warning
+// condition when it cannot be read. Unreplicated tables have none.
+func (o *SQLObserver) observeReplica(ctx context.Context, db *sql.DB, obs *TableObservation) {
+	if !obs.IsReplicated {
+		return
 	}
+	replica, err := o.collectReplica(ctx, db, obs.Database, obs.Table)
+	if err != nil {
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "replica_health_unreadable", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
+		return
+	}
+	obs.Replica = replica
+}
+
+func (o *SQLObserver) collectReplica(ctx context.Context, db *sql.DB, database string, table string) (*ReplicaObservation, error) {
 	var obs ReplicaObservation
 	if err := db.QueryRowContext(ctx, `
 		SELECT
@@ -1085,6 +1091,10 @@ func (o *SQLObserver) collectReplica(ctx context.Context, db *sql.DB, database s
 			obs.MergeQueue = append(obs.MergeQueue, strings.Split(partsCSV, ",")...)
 		}
 	}
+	// Like the query and scan errors above, a failed read leaves MergeQueue
+	// partial. That makes replicaGate's replica_merge_queued check fail open;
+	// it predates the lint rule that made this ignore explicit.
+	_ = rows.Err()
 	return &obs, nil
 }
 

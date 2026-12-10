@@ -36,7 +36,11 @@ interface TooltipProps {
  */
 export function Tooltip({ content, children, placement = 'top', className }: TooltipProps): JSX.Element {
   const [open, setOpen] = useState(false);
-  const { refs, floatingStyles, context } = useFloating({
+  const {
+    refs: { setReference, setFloating },
+    floatingStyles,
+    context,
+  } = useFloating({
     open,
     onOpenChange: setOpen,
     placement,
@@ -51,13 +55,13 @@ export function Tooltip({ content, children, placement = 'top', className }: Too
 
   return (
     <>
-      <span ref={refs.setReference} className={className ?? 'inline-flex min-w-0'} {...getReferenceProps()}>
+      <span ref={setReference} className={className ?? 'inline-flex min-w-0'} {...getReferenceProps()}>
         {children}
       </span>
       {open && content != null && (
         <FloatingPortal>
           <div
-            ref={refs.setFloating}
+            ref={setFloating}
             style={floatingStyles}
             {...getFloatingProps()}
             className="z-50 max-w-xs rounded-md border border-border bg-surface px-2.5 py-1.5 text-xs/5 text-foreground shadow-lg"

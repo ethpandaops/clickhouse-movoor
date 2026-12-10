@@ -363,8 +363,8 @@ type GetTieringHistoryParams struct {
 	Database OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse table name.
 	Table OptString `json:",omitempty,omitzero"`
-	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but
-	// unique only within the selected database and table.
+	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but unique only within the
+	// selected database and table.
 	PartitionId OptString `json:",omitempty,omitzero"`
 }
 
@@ -884,8 +884,8 @@ func decodeGetTieringPlanParams(args [0]string, argsEscaped bool, r *http.Reques
 type ListConditionsParams struct {
 	// Filter by API-owned condition severity. Invalid values return 400.
 	Severity OptSeverity `json:",omitempty,omitzero"`
-	// Filter by open condition code. Unknown values are valid and return an
-	// empty result set when no matching condition exists.
+	// Filter by open condition code. Unknown values are valid and return an empty result set when no
+	// matching condition exists.
 	Code OptString `json:",omitempty,omitzero"`
 	// Filter by movoor configured node id.
 	NodeId OptString `json:",omitempty,omitzero"`
@@ -893,8 +893,8 @@ type ListConditionsParams struct {
 	Database OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse table name.
 	Table OptString `json:",omitempty,omitzero"`
-	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but
-	// unique only within the selected database and table.
+	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but unique only within the
+	// selected database and table.
 	PartitionId OptString `json:",omitempty,omitzero"`
 }
 
@@ -1234,8 +1234,8 @@ type ListDetachedPartsParams struct {
 	Shard OptString `json:",omitempty,omitzero"`
 	// Filter by replica id.
 	Replica OptString `json:",omitempty,omitzero"`
-	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but
-	// unique only within the selected database and table.
+	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but unique only within the
+	// selected database and table.
 	PartitionId OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse part name.
 	PartName OptString `json:",omitempty,omitzero"`
@@ -2108,8 +2108,8 @@ type ListOperationsParams struct {
 	Database OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse table name.
 	Table OptString `json:",omitempty,omitzero"`
-	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but
-	// unique only within the selected database and table.
+	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but unique only within the
+	// selected database and table.
 	PartitionId OptString `json:",omitempty,omitzero"`
 }
 
@@ -2395,17 +2395,17 @@ type ListPartEventsParams struct {
 	Database OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse table name.
 	Table OptString `json:",omitempty,omitzero"`
-	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but
-	// unique only within the selected database and table.
+	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but unique only within the
+	// selected database and table.
 	PartitionId OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse part name.
 	PartName OptString `json:",omitempty,omitzero"`
-	// Filter by open ClickHouse part_log event type. Known values include
-	// NewPart, MergeParts, DownloadPart, RemovePart, and MovePart. Unknown
-	// values are valid and return an empty result set when no event exists.
+	// Filter by open ClickHouse part_log event type. Known values include NewPart, MergeParts,
+	// DownloadPart, RemovePart, and MovePart. Unknown values are valid and return an empty result set when
+	// no event exists.
 	EventType OptString `json:",omitempty,omitzero"`
-	// Include events at or after this RFC3339 timestamp. When omitted, the
-	// window defaults to the last 7 days.
+	// Include events at or after this RFC3339 timestamp. When omitted, the window defaults to the last 7
+	// days.
 	From OptDateTime `json:",omitempty,omitzero"`
 	// Include events before or at this RFC3339 timestamp.
 	To OptDateTime `json:",omitempty,omitzero"`
@@ -2828,8 +2828,8 @@ type ListReplicationQueueParams struct {
 	Database OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse table name.
 	Table OptString `json:",omitempty,omitzero"`
-	// Filter by open ClickHouse replication queue type. Known values include
-	// GET_PART, MERGE_PARTS, MUTATE_PART, and DROP_RANGE.
+	// Filter by open ClickHouse replication queue type. Known values include GET_PART, MERGE_PARTS,
+	// MUTATE_PART, and DROP_RANGE.
 	Type OptString `json:",omitempty,omitzero"`
 	// Filter replication queue items by execution state.
 	CurrentlyExecuting OptBool `json:",omitempty,omitzero"`
@@ -3375,8 +3375,8 @@ type ListTableColumnsParams struct {
 	Table string
 	// Filter by movoor configured node id.
 	NodeId OptString `json:",omitempty,omitzero"`
-	// Filter columns by ClickHouse column kind. Known values include ordinary,
-	// materialized, alias, default, and ephemeral. This is an open string.
+	// Filter columns by ClickHouse column kind. Known values include ordinary, materialized, alias,
+	// default, and ephemeral. This is an open string.
 	Kind OptString `json:",omitempty,omitzero"`
 	// Filter by object name.
 	Name OptString `json:",omitempty,omitzero"`
@@ -3653,9 +3653,8 @@ type ListTablePartitionsParams struct {
 	Table string
 	// Filter partitions by API-owned target-disk placement. Invalid values return 400.
 	Placement OptPlacement `json:",omitempty,omitzero"`
-	// Filter partitions by open operation overlay. Known values include moving,
-	// merging, mutating, and fetching. Unknown values are valid and return an
-	// empty result set when no matching overlay exists.
+	// Filter partitions by open operation overlay. Known values include moving, merging, mutating, and
+	// fetching. Unknown values are valid and return an empty result set when no matching overlay exists.
 	Operation OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse disk name.
 	Disk OptString `json:",omitempty,omitzero"`
@@ -3665,8 +3664,8 @@ type ListTablePartitionsParams struct {
 	Shard OptString `json:",omitempty,omitzero"`
 	// Filter by replica id.
 	Replica OptString `json:",omitempty,omitzero"`
-	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but
-	// unique only within the selected database and table.
+	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but unique only within the
+	// selected database and table.
 	PartitionId OptString `json:",omitempty,omitzero"`
 	// Filter resources by whether movoor detected conditions.
 	HasConditions OptBool `json:",omitempty,omitzero"`
@@ -4212,8 +4211,8 @@ type ListTablePartsParams struct {
 	Shard OptString `json:",omitempty,omitzero"`
 	// Filter by replica id.
 	Replica OptString `json:",omitempty,omitzero"`
-	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but
-	// unique only within the selected database and table.
+	// Filter by ClickHouse partition_id verbatim. partitionId is URL-safe but unique only within the
+	// selected database and table.
 	PartitionId OptString `json:",omitempty,omitzero"`
 	// Filter by ClickHouse part name.
 	PartName OptString `json:",omitempty,omitzero"`

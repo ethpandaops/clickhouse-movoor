@@ -20,6 +20,8 @@ import (
 
 //nolint:funlen // Single endpoint flow keeps shared tiering API fixtures explicit.
 func TestTieringAPI(t *testing.T) {
+	t.Parallel()
+
 	store := tiering.NewStore(10)
 	store.SetStatus(tiering.StatusSnapshot{
 		Mode:                    tiering.ModePlan,
@@ -211,6 +213,8 @@ func TestTieringAPI(t *testing.T) {
 }
 
 func TestTieringAPIUnavailable(t *testing.T) {
+	t.Parallel()
+
 	srv := startTieringServer(t, nil, nil)
 	requireServiceUnavailableStatus(t, getTieringJSONStatus(t, srv, "/api/v1/tiering/plan", http.StatusServiceUnavailable))
 	requireServiceUnavailableStatus(t, getTieringJSONStatus(t, srv, "/api/v1/tiering/status", http.StatusServiceUnavailable))
@@ -221,6 +225,8 @@ func TestTieringAPIUnavailable(t *testing.T) {
 }
 
 func TestTieringAPIRejectsErrorOutcome(t *testing.T) {
+	t.Parallel()
+
 	store := tiering.NewStore(10)
 	controller := &fakeTieringController{
 		store: store,
@@ -285,6 +291,7 @@ func (f *fakeTieringController) Resume() tiering.StatusSnapshot {
 	return f.store.Resume()
 }
 
+//nolint:ireturn // server.NewWithTiering returns an unexported type; tests hold it as server.Server.
 func startTieringServer(t *testing.T, controller server.TieringController, store *tiering.Store) server.Server {
 	t.Helper()
 	srv := server.NewWithTiering(
@@ -361,6 +368,8 @@ func requireServiceUnavailableStatus(t *testing.T, body map[string]any) {
 }
 
 func TestTieringPlanEmptyStoreSerializesArrays(t *testing.T) {
+	t.Parallel()
+
 	// A fresh boot serves the plan before the first reconcile publishes
 	// anything; both top-level collections must be arrays, never null.
 	store := tiering.NewStore(10)

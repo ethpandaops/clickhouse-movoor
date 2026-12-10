@@ -15,6 +15,9 @@ import (
 
 	"github.com/ogen-go/ogen/ogenerrors"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+	"go.opentelemetry.io/otel/attribute"
+	semconv "go.opentelemetry.io/otel/semconv/v1.37.0"
+	"go.opentelemetry.io/otel/trace"
 
 	"github.com/ethpandaops/clickhouse-movoor/api/rest"
 	"github.com/ethpandaops/clickhouse-movoor/internal/tiering"
@@ -70,12 +73,12 @@ type TieringController interface {
 
 // New constructs a Server that serves webFS as a single-page application and
 // exposes a small JSON API under /api/v1.
-func New(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader) Server {
+func New(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader) *server {
 	return NewWithTiering(log, cfg, webFS, state, nil, nil)
 }
 
 // NewWithTiering constructs a Server with tiering plan/control APIs enabled.
-func NewWithTiering(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader, tieringController TieringController, tieringStore *tiering.Store) Server {
+func NewWithTiering(log *slog.Logger, cfg Config, webFS fs.FS, state StateReader, tieringController TieringController, tieringStore *tiering.Store) *server {
 	return &server{
 		log:          log.With(slog.String("component", "server")),
 		cfg:          cfg,
@@ -171,10 +174,32 @@ func (s *server) routes() (http.Handler, error) {
 	}
 
 	mux := http.NewServeMux()
-	mux.Handle("/api/", restServer)
+	mux.Handle("/api/", nameOperationSpans(restServer))
 	mux.Handle("/", s.spaHandler())
 
 	return mux, nil
+}
+
+// nameOperationSpans records which API operation a request routed to on its
+// span. ogen sets r.Pattern to the matched route without the /api/v1 mount
+// prefix, and otelhttp names the span and http.route from r.Pattern once the
+// handler returns, so the prefix is restored here. This otelhttp sets no
+// http.route attribute, so it is set here too.
+func nameOperationSpans(restServer *rest.Server) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		route, ok := restServer.FindPath(r.Method, r.URL)
+		if !ok {
+			restServer.ServeHTTP(w, r)
+			return
+		}
+		pattern := "/api/v1" + route.PathPattern()
+		trace.SpanFromContext(r.Context()).SetAttributes(
+			semconv.HTTPRoute(pattern),
+			attribute.String("movoor.api.operation", route.OperationID()),
+		)
+		restServer.ServeHTTP(w, r)
+		r.Pattern = pattern
+	})
 }
 
 // handleAPINotFound keeps unmatched API paths on the problem+json contract.

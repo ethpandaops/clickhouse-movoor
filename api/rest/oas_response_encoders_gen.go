@@ -7,16 +7,13 @@ import (
 
 	"github.com/go-faster/errors"
 	"github.com/go-faster/jx"
-	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/trace"
 )
 
-func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w http.ResponseWriter, span trace.Span) error {
+func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TieringApplyResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(202)
-		span.SetStatus(codes.Ok, http.StatusText(202))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -29,7 +26,6 @@ func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w ht
 	case *ApplyTieringPartitionBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -42,7 +38,6 @@ func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w ht
 	case *ApplyTieringPartitionNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -55,7 +50,6 @@ func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w ht
 	case *ApplyTieringPartitionConflict:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(409)
-		span.SetStatus(codes.Error, http.StatusText(409))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -68,7 +62,6 @@ func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w ht
 	case *ApplyTieringPartitionInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -81,7 +74,6 @@ func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w ht
 	case *ApplyTieringPartitionServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -96,12 +88,11 @@ func encodeApplyTieringPartitionResponse(response ApplyTieringPartitionRes, w ht
 	}
 }
 
-func encodeGetHealthResponse(response GetHealthRes, w http.ResponseWriter, span trace.Span) error {
+func encodeGetHealthResponse(response GetHealthRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *Health:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -114,7 +105,6 @@ func encodeGetHealthResponse(response GetHealthRes, w http.ResponseWriter, span 
 	case *GetHealthBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -127,7 +117,6 @@ func encodeGetHealthResponse(response GetHealthRes, w http.ResponseWriter, span 
 	case *GetHealthInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -142,12 +131,11 @@ func encodeGetHealthResponse(response GetHealthRes, w http.ResponseWriter, span 
 	}
 }
 
-func encodeGetTableResponse(response GetTableRes, w http.ResponseWriter, span trace.Span) error {
+func encodeGetTableResponse(response GetTableRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TableResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -160,7 +148,6 @@ func encodeGetTableResponse(response GetTableRes, w http.ResponseWriter, span tr
 	case *GetTableBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -173,7 +160,6 @@ func encodeGetTableResponse(response GetTableRes, w http.ResponseWriter, span tr
 	case *GetTableNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -186,7 +172,6 @@ func encodeGetTableResponse(response GetTableRes, w http.ResponseWriter, span tr
 	case *GetTableInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -199,7 +184,6 @@ func encodeGetTableResponse(response GetTableRes, w http.ResponseWriter, span tr
 	case *GetTableServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -214,12 +198,11 @@ func encodeGetTableResponse(response GetTableRes, w http.ResponseWriter, span tr
 	}
 }
 
-func encodeGetTieringHistoryResponse(response GetTieringHistoryRes, w http.ResponseWriter, span trace.Span) error {
+func encodeGetTieringHistoryResponse(response GetTieringHistoryRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TieringHistoryResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -232,7 +215,6 @@ func encodeGetTieringHistoryResponse(response GetTieringHistoryRes, w http.Respo
 	case *GetTieringHistoryBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -245,7 +227,6 @@ func encodeGetTieringHistoryResponse(response GetTieringHistoryRes, w http.Respo
 	case *GetTieringHistoryInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -258,7 +239,6 @@ func encodeGetTieringHistoryResponse(response GetTieringHistoryRes, w http.Respo
 	case *GetTieringHistoryServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -273,12 +253,11 @@ func encodeGetTieringHistoryResponse(response GetTieringHistoryRes, w http.Respo
 	}
 }
 
-func encodeGetTieringPlanResponse(response GetTieringPlanRes, w http.ResponseWriter, span trace.Span) error {
+func encodeGetTieringPlanResponse(response GetTieringPlanRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TieringPlanResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -291,7 +270,6 @@ func encodeGetTieringPlanResponse(response GetTieringPlanRes, w http.ResponseWri
 	case *GetTieringPlanBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -304,7 +282,6 @@ func encodeGetTieringPlanResponse(response GetTieringPlanRes, w http.ResponseWri
 	case *GetTieringPlanInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -317,7 +294,6 @@ func encodeGetTieringPlanResponse(response GetTieringPlanRes, w http.ResponseWri
 	case *GetTieringPlanServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -332,12 +308,11 @@ func encodeGetTieringPlanResponse(response GetTieringPlanRes, w http.ResponseWri
 	}
 }
 
-func encodeGetTieringStatusResponse(response GetTieringStatusRes, w http.ResponseWriter, span trace.Span) error {
+func encodeGetTieringStatusResponse(response GetTieringStatusRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TieringStatus:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -350,7 +325,6 @@ func encodeGetTieringStatusResponse(response GetTieringStatusRes, w http.Respons
 	case *GetTieringStatusBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -363,7 +337,6 @@ func encodeGetTieringStatusResponse(response GetTieringStatusRes, w http.Respons
 	case *GetTieringStatusInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -376,7 +349,6 @@ func encodeGetTieringStatusResponse(response GetTieringStatusRes, w http.Respons
 	case *GetTieringStatusServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -391,12 +363,11 @@ func encodeGetTieringStatusResponse(response GetTieringStatusRes, w http.Respons
 	}
 }
 
-func encodeListConditionsResponse(response ListConditionsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListConditionsResponse(response ListConditionsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *ConditionsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -409,7 +380,6 @@ func encodeListConditionsResponse(response ListConditionsRes, w http.ResponseWri
 	case *ListConditionsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -422,7 +392,6 @@ func encodeListConditionsResponse(response ListConditionsRes, w http.ResponseWri
 	case *ListConditionsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -435,7 +404,6 @@ func encodeListConditionsResponse(response ListConditionsRes, w http.ResponseWri
 	case *ListConditionsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -450,12 +418,11 @@ func encodeListConditionsResponse(response ListConditionsRes, w http.ResponseWri
 	}
 }
 
-func encodeListDetachedPartsResponse(response ListDetachedPartsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListDetachedPartsResponse(response ListDetachedPartsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *DetachedPartsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -468,7 +435,6 @@ func encodeListDetachedPartsResponse(response ListDetachedPartsRes, w http.Respo
 	case *ListDetachedPartsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -481,7 +447,6 @@ func encodeListDetachedPartsResponse(response ListDetachedPartsRes, w http.Respo
 	case *ListDetachedPartsNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -494,7 +459,6 @@ func encodeListDetachedPartsResponse(response ListDetachedPartsRes, w http.Respo
 	case *ListDetachedPartsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -507,7 +471,6 @@ func encodeListDetachedPartsResponse(response ListDetachedPartsRes, w http.Respo
 	case *ListDetachedPartsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -522,12 +485,11 @@ func encodeListDetachedPartsResponse(response ListDetachedPartsRes, w http.Respo
 	}
 }
 
-func encodeListMutationsResponse(response ListMutationsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListMutationsResponse(response ListMutationsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *MutationsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -540,7 +502,6 @@ func encodeListMutationsResponse(response ListMutationsRes, w http.ResponseWrite
 	case *ListMutationsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -553,7 +514,6 @@ func encodeListMutationsResponse(response ListMutationsRes, w http.ResponseWrite
 	case *ListMutationsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -566,7 +526,6 @@ func encodeListMutationsResponse(response ListMutationsRes, w http.ResponseWrite
 	case *ListMutationsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -581,12 +540,11 @@ func encodeListMutationsResponse(response ListMutationsRes, w http.ResponseWrite
 	}
 }
 
-func encodeListNodesResponse(response ListNodesRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListNodesResponse(response ListNodesRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *NodesResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -599,7 +557,6 @@ func encodeListNodesResponse(response ListNodesRes, w http.ResponseWriter, span 
 	case *ListNodesBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -612,7 +569,6 @@ func encodeListNodesResponse(response ListNodesRes, w http.ResponseWriter, span 
 	case *ListNodesInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -625,7 +581,6 @@ func encodeListNodesResponse(response ListNodesRes, w http.ResponseWriter, span 
 	case *ListNodesServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -640,12 +595,11 @@ func encodeListNodesResponse(response ListNodesRes, w http.ResponseWriter, span 
 	}
 }
 
-func encodeListOperationsResponse(response ListOperationsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListOperationsResponse(response ListOperationsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *OperationsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -658,7 +612,6 @@ func encodeListOperationsResponse(response ListOperationsRes, w http.ResponseWri
 	case *ListOperationsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -671,7 +624,6 @@ func encodeListOperationsResponse(response ListOperationsRes, w http.ResponseWri
 	case *ListOperationsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -684,7 +636,6 @@ func encodeListOperationsResponse(response ListOperationsRes, w http.ResponseWri
 	case *ListOperationsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -699,12 +650,11 @@ func encodeListOperationsResponse(response ListOperationsRes, w http.ResponseWri
 	}
 }
 
-func encodeListPartEventsResponse(response ListPartEventsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListPartEventsResponse(response ListPartEventsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *PartEventsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -717,7 +667,6 @@ func encodeListPartEventsResponse(response ListPartEventsRes, w http.ResponseWri
 	case *ListPartEventsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -730,7 +679,6 @@ func encodeListPartEventsResponse(response ListPartEventsRes, w http.ResponseWri
 	case *ListPartEventsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -743,7 +691,6 @@ func encodeListPartEventsResponse(response ListPartEventsRes, w http.ResponseWri
 	case *ListPartEventsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -758,12 +705,11 @@ func encodeListPartEventsResponse(response ListPartEventsRes, w http.ResponseWri
 	}
 }
 
-func encodeListReplicationQueueResponse(response ListReplicationQueueRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListReplicationQueueResponse(response ListReplicationQueueRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *ReplicationQueueResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -776,7 +722,6 @@ func encodeListReplicationQueueResponse(response ListReplicationQueueRes, w http
 	case *ListReplicationQueueBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -789,7 +734,6 @@ func encodeListReplicationQueueResponse(response ListReplicationQueueRes, w http
 	case *ListReplicationQueueInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -802,7 +746,6 @@ func encodeListReplicationQueueResponse(response ListReplicationQueueRes, w http
 	case *ListReplicationQueueServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -817,12 +760,11 @@ func encodeListReplicationQueueResponse(response ListReplicationQueueRes, w http
 	}
 }
 
-func encodeListStorageDisksResponse(response ListStorageDisksRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListStorageDisksResponse(response ListStorageDisksRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *StorageDisksResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -835,7 +777,6 @@ func encodeListStorageDisksResponse(response ListStorageDisksRes, w http.Respons
 	case *ListStorageDisksBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -848,7 +789,6 @@ func encodeListStorageDisksResponse(response ListStorageDisksRes, w http.Respons
 	case *ListStorageDisksInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -861,7 +801,6 @@ func encodeListStorageDisksResponse(response ListStorageDisksRes, w http.Respons
 	case *ListStorageDisksServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -876,12 +815,11 @@ func encodeListStorageDisksResponse(response ListStorageDisksRes, w http.Respons
 	}
 }
 
-func encodeListTableColumnsResponse(response ListTableColumnsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListTableColumnsResponse(response ListTableColumnsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TableColumnsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -894,7 +832,6 @@ func encodeListTableColumnsResponse(response ListTableColumnsRes, w http.Respons
 	case *ListTableColumnsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -907,7 +844,6 @@ func encodeListTableColumnsResponse(response ListTableColumnsRes, w http.Respons
 	case *ListTableColumnsNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -920,7 +856,6 @@ func encodeListTableColumnsResponse(response ListTableColumnsRes, w http.Respons
 	case *ListTableColumnsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -933,7 +868,6 @@ func encodeListTableColumnsResponse(response ListTableColumnsRes, w http.Respons
 	case *ListTableColumnsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -948,12 +882,11 @@ func encodeListTableColumnsResponse(response ListTableColumnsRes, w http.Respons
 	}
 }
 
-func encodeListTablePartitionsResponse(response ListTablePartitionsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListTablePartitionsResponse(response ListTablePartitionsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TablePartitionsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -966,7 +899,6 @@ func encodeListTablePartitionsResponse(response ListTablePartitionsRes, w http.R
 	case *ListTablePartitionsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -979,7 +911,6 @@ func encodeListTablePartitionsResponse(response ListTablePartitionsRes, w http.R
 	case *ListTablePartitionsNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -992,7 +923,6 @@ func encodeListTablePartitionsResponse(response ListTablePartitionsRes, w http.R
 	case *ListTablePartitionsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1005,7 +935,6 @@ func encodeListTablePartitionsResponse(response ListTablePartitionsRes, w http.R
 	case *ListTablePartitionsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1020,12 +949,11 @@ func encodeListTablePartitionsResponse(response ListTablePartitionsRes, w http.R
 	}
 }
 
-func encodeListTablePartsResponse(response ListTablePartsRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListTablePartsResponse(response ListTablePartsRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TablePartsResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1038,7 +966,6 @@ func encodeListTablePartsResponse(response ListTablePartsRes, w http.ResponseWri
 	case *ListTablePartsBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1051,7 +978,6 @@ func encodeListTablePartsResponse(response ListTablePartsRes, w http.ResponseWri
 	case *ListTablePartsNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1064,7 +990,6 @@ func encodeListTablePartsResponse(response ListTablePartsRes, w http.ResponseWri
 	case *ListTablePartsInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1077,7 +1002,6 @@ func encodeListTablePartsResponse(response ListTablePartsRes, w http.ResponseWri
 	case *ListTablePartsServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1092,12 +1016,11 @@ func encodeListTablePartsResponse(response ListTablePartsRes, w http.ResponseWri
 	}
 }
 
-func encodeListTablesResponse(response ListTablesRes, w http.ResponseWriter, span trace.Span) error {
+func encodeListTablesResponse(response ListTablesRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TablesResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(200)
-		span.SetStatus(codes.Ok, http.StatusText(200))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1110,7 +1033,6 @@ func encodeListTablesResponse(response ListTablesRes, w http.ResponseWriter, spa
 	case *ListTablesBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1123,7 +1045,6 @@ func encodeListTablesResponse(response ListTablesRes, w http.ResponseWriter, spa
 	case *ListTablesInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1136,7 +1057,6 @@ func encodeListTablesResponse(response ListTablesRes, w http.ResponseWriter, spa
 	case *ListTablesServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1151,12 +1071,11 @@ func encodeListTablesResponse(response ListTablesRes, w http.ResponseWriter, spa
 	}
 }
 
-func encodePauseTieringResponse(response PauseTieringRes, w http.ResponseWriter, span trace.Span) error {
+func encodePauseTieringResponse(response PauseTieringRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TieringStatus:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(202)
-		span.SetStatus(codes.Ok, http.StatusText(202))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1169,7 +1088,6 @@ func encodePauseTieringResponse(response PauseTieringRes, w http.ResponseWriter,
 	case *PauseTieringBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1182,7 +1100,6 @@ func encodePauseTieringResponse(response PauseTieringRes, w http.ResponseWriter,
 	case *PauseTieringInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1195,7 +1112,6 @@ func encodePauseTieringResponse(response PauseTieringRes, w http.ResponseWriter,
 	case *PauseTieringServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1210,12 +1126,11 @@ func encodePauseTieringResponse(response PauseTieringRes, w http.ResponseWriter,
 	}
 }
 
-func encodeResumeTieringResponse(response ResumeTieringRes, w http.ResponseWriter, span trace.Span) error {
+func encodeResumeTieringResponse(response ResumeTieringRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TieringStatus:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(202)
-		span.SetStatus(codes.Ok, http.StatusText(202))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1228,7 +1143,6 @@ func encodeResumeTieringResponse(response ResumeTieringRes, w http.ResponseWrite
 	case *ResumeTieringBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1241,7 +1155,6 @@ func encodeResumeTieringResponse(response ResumeTieringRes, w http.ResponseWrite
 	case *ResumeTieringInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1254,7 +1167,6 @@ func encodeResumeTieringResponse(response ResumeTieringRes, w http.ResponseWrite
 	case *ResumeTieringServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1269,12 +1181,11 @@ func encodeResumeTieringResponse(response ResumeTieringRes, w http.ResponseWrite
 	}
 }
 
-func encodeRetryTieringPartitionResponse(response RetryTieringPartitionRes, w http.ResponseWriter, span trace.Span) error {
+func encodeRetryTieringPartitionResponse(response RetryTieringPartitionRes, w http.ResponseWriter) error {
 	switch response := response.(type) {
 	case *TieringApplyResponse:
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(202)
-		span.SetStatus(codes.Ok, http.StatusText(202))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1287,7 +1198,6 @@ func encodeRetryTieringPartitionResponse(response RetryTieringPartitionRes, w ht
 	case *RetryTieringPartitionBadRequest:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(400)
-		span.SetStatus(codes.Error, http.StatusText(400))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1300,7 +1210,6 @@ func encodeRetryTieringPartitionResponse(response RetryTieringPartitionRes, w ht
 	case *RetryTieringPartitionNotFound:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(404)
-		span.SetStatus(codes.Error, http.StatusText(404))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1313,7 +1222,6 @@ func encodeRetryTieringPartitionResponse(response RetryTieringPartitionRes, w ht
 	case *RetryTieringPartitionConflict:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(409)
-		span.SetStatus(codes.Error, http.StatusText(409))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1326,7 +1234,6 @@ func encodeRetryTieringPartitionResponse(response RetryTieringPartitionRes, w ht
 	case *RetryTieringPartitionInternalServerError:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(500)
-		span.SetStatus(codes.Error, http.StatusText(500))
 
 		e := new(jx.Encoder)
 		response.Encode(e)
@@ -1339,7 +1246,6 @@ func encodeRetryTieringPartitionResponse(response RetryTieringPartitionRes, w ht
 	case *RetryTieringPartitionServiceUnavailable:
 		w.Header().Set("Content-Type", "application/problem+json")
 		w.WriteHeader(503)
-		span.SetStatus(codes.Error, http.StatusText(503))
 
 		e := new(jx.Encoder)
 		response.Encode(e)

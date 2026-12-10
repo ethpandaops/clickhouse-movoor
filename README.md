@@ -23,8 +23,9 @@ Start from the example config:
 ```sh
 cp config.example.yaml config.yaml
 $EDITOR config.yaml
-make build
-./clickhouse-movoor --config config.yaml
+pnpm install
+make build WEB=1
+./build/bin/clickhouse-movoor --config config.yaml
 ```
 
 Open `http://localhost:8080` when `frontend.enabled` is true.
@@ -68,10 +69,9 @@ and resplit behavior.
 Run the local 2-shard, 2-replica ClickHouse fixture:
 
 ```sh
-pnpm --dir web install
-docker compose -f dev/clickhouse-2s2r/docker-compose.yml up -d --wait
-make build
-./clickhouse-movoor --config dev/clickhouse-2s2r/movoor.config.yaml
+pnpm install
+make fixture-up
+make run WEB=1 CONFIG=dev/clickhouse-2s2r/movoor.config.yaml
 ```
 
 Open `http://localhost:8080`.
@@ -86,28 +86,26 @@ Useful local endpoints:
 Reset the fixture:
 
 ```sh
-docker compose -f dev/clickhouse-2s2r/docker-compose.yml down -v
+make fixture-down
 ```
 
 ## Commands
 
-```sh
-make build              # build web/dist and the embedded binary
-make run                # build and run with ./config.yaml
-make test               # Go tests with the race detector
-make test-integration   # ClickHouse-backed integration tests
-make lint               # golangci-lint
-make lint-openapi       # lint api/openapi.yaml
-make audit              # lint, test, vuln, modernize, mod verify
-```
-
-Frontend:
+Run `pnpm install` at the repo root first, and
+`pnpm --dir web exec playwright install --only-shell chromium` once for the
+web story tests. `make help` lists every target.
 
 ```sh
-pnpm --dir web dev
-pnpm --dir web generate:api
-pnpm --dir web test
+make build WEB=1        # build the UI and the binary into build/bin (WEB=0 embeds a placeholder UI)
+make run CONFIG=...     # build and run with a config (default ./config.yaml)
+make lint test          # Go, web and API spec; lint-go/test-go or lint-web/test-web for one side
+make generate           # regenerate api/rest and web/src/api from api/openapi.yaml
+make test-integration   # start dev/clickhouse-2s2r and run the ClickHouse-backed tests
+make check              # lint, generate-check, test, govulncheck, tidy-check
+make audit              # check, integration tests and the goreleaser config check
+make image              # build the container image
 ```
 
-Requirements are pinned in `go.mod`, `.tool-versions`, `web/.nvmrc`, and
-`web/package.json`.
+Toolchain versions are pinned in `go.mod`, `.tool-versions`, the root
+`package.json` (`packageManager` for pnpm, `devEngines` for Node) and the
+`Dockerfile`; [AGENTS.md](AGENTS.md) lists every place each one appears.

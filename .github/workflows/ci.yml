@@ -1,176 +1,149 @@
 name: CI
 
 on:
-  pull_request:
   push:
-    branches:
-      - master
+    branches: [master]
+  pull_request:
   workflow_dispatch:
+  # Weekly, so a newly published Go vulnerability fails CI without a push.
+  schedule:
+    - cron: '17 3 * * 1'
 
+# One run per branch or PR; a newer push cancels the older run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event.pull_request.number || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
   contents: read
-  pull-requests: read
+
+env:
+  GOWORK: 'off'
 
 jobs:
-  changes:
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
-    outputs:
-      web: ${{ steps.filter.outputs.web }}
+  api:
+    runs-on: [self-hosted-ghr, size-l-x64]
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: dorny/paths-filter@de90cc6fb38fc0963ad72b210f1f284cd68cea36 # v3.0.2
-        id: filter
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          filters: |
-            web:
-              - 'web/**'
-              - '.github/workflows/ci.yml'
-
-  quick-checks:
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - run: go mod verify
-      - run: go mod tidy -diff
-      - run: go fix -n ./...
-      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
+      # pnpm from packageManager, verified against npm's signature; the Node
+      # that devEngines pins; the store cache; then a frozen install.
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          version: "~> v2"
+          cache: true
+          require-lockfile: true
+      - run: pnpm lint:api
+      # Generated code is committed; it must match what the spec produces.
+      - run: make generate-check
+
+  go:
+    runs-on: [self-hosted-ghr, size-l-x64]
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make web-placeholder
+      - uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: v2.16.0
+      - run: go test -race -shuffle=on ./...
+      - run: make vuln
+      - run: make tidy-check
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        with:
+          version-file: .tool-versions
           install-only: true
-      - run: goreleaser check -q
+      - run: make check-release
 
-  lint:
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
+  web:
+    runs-on: [self-hosted-ghr, size-l-x64]
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+          persist-credentials: false
+      # pnpm from packageManager, verified against npm's signature; the Node
+      # that devEngines pins; the store cache; then a frozen install.
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@1e7e51e771db61008b38414a730f564565cf7c20 # v9.2.0
-        with:
-          version: latest
-          args: --timeout=10m
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: web/.nvmrc
-      - run: make lint-openapi
-
-  frontend-lint:
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061 # v4.2.0
-        with:
-          version: 11.5.2
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: web/.nvmrc
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - run: pnpm --dir web install --frozen-lockfile
-      - run: pnpm --dir web generate:api
-      # The generated client is committed; regeneration must be a no-op or the
-      # OpenAPI spec and the committed client have drifted.
-      - run: git diff --exit-code -- web/src/api
+          cache: true
+          require-lockfile: true
       - run: pnpm --dir web lint
-
-  frontend-test:
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061 # v4.2.0
+      - run: pnpm --dir web typecheck
+      - run: pnpm --dir web format:check
+      - run: pnpm knip
+      # Story tests run in headless Chromium, which is the headless shell
+      # alone. The download is keyed on the Playwright version, so it is
+      # fetched once per bump, not per run.
+      - id: playwright
+        run: echo "version=$(jq -r .devDependencies.playwright web/package.json)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: browsers
         with:
-          version: 11.5.2
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: web/.nvmrc
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - run: pnpm --dir web install --frozen-lockfile
-      - run: pnpm --dir web generate:api
-      - run: git diff --exit-code -- web/src/api
-      - run: pnpm --dir web exec playwright install --with-deps
+          path: ~/.cache/ms-playwright
+          key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright.outputs.version }}
+      - if: steps.browsers.outputs.cache-hit != 'true'
+        run: pnpm --dir web exec playwright install --with-deps --only-shell chromium
+      - if: steps.browsers.outputs.cache-hit == 'true'
+        run: pnpm --dir web exec playwright install-deps chromium
       - run: pnpm --dir web test
+      - run: pnpm --dir web build
+      - run: pnpm --dir web build-storybook
 
-  test:
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
+  # Builds every release target with the real UI, as the release does, without
+  # publishing or signing.
+  release-snapshot:
+    runs-on: [self-hosted-ghr, size-l-x64]
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-      - run: go test -v -race ./...
-
-  security:
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: go.mod
-      - run: go tool govulncheck ./...
-
-  build:
-    if: |
-      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-      !failure() && !cancelled()
-    needs:
-      - quick-checks
-      - lint
-      - test
-      - frontend-lint
-      - frontend-test
-    runs-on:
-      - self-hosted-ghr
-      - size-l-x64
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - uses: pnpm/action-setup@41ff72655975bd51cab0327fa583b6e92b6d3061 # v4.2.0
+      - uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
         with:
-          version: 11.5.2
-          run_install: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with:
-          node-version-file: web/.nvmrc
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-      - run: pnpm --dir web install --frozen-lockfile
+          cache: true
+          require-lockfile: true
       - run: pnpm --dir web build
-      - uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6.4.0
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
-          version: "~> v2"
+          version-file: .tool-versions
           args: build --snapshot --clean
+
+  # ClickHouse-backed tests against the dev/clickhouse-2s2r fixture, including
+  # the foreign-mover guard under log_queries_min_type = QUERY_FINISH.
+  integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test-integration
+      - if: failure()
+        run: docker compose -f dev/clickhouse-2s2r/docker-compose.yml logs --no-color --tail 200
+
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Proves the Dockerfile builds; nothing is pushed.
+      - run: docker build --build-arg VERSION=ci .

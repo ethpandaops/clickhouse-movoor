@@ -38,8 +38,6 @@ export function ThemeProvider({ children }: ThemeProviderProps): JSX.Element {
       setSystemTheme(event.matches ? 'dark' : 'light');
     };
 
-    setSystemTheme(mediaQuery.matches ? 'dark' : 'light');
-
     if (typeof mediaQuery.addEventListener === 'function') {
       mediaQuery.addEventListener('change', handleChange);
       return () => mediaQuery.removeEventListener('change', handleChange);
@@ -79,5 +77,5 @@ export function ThemeProvider({ children }: ThemeProviderProps): JSX.Element {
 
   const value = useMemo(() => ({ mode, theme, setThemeMode }), [mode, theme, setThemeMode]);
 
-  return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
+  return <ThemeContext value={value}>{children}</ThemeContext>;
 }

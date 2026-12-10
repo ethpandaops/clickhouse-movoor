@@ -67,9 +67,9 @@ func (s *BackgroundPools) SetFetches(val OptUInt64String) {
 	s.Fetches = val
 }
 
-// Request-time collection metadata. counts in responses describe the full
-// matched result set across collected nodes. A 200 response can be partial
-// when at least one node responded; zero responding nodes returns 503.
+// Request-time collection metadata. counts in responses describe the full matched result set across
+// collected nodes. A 200 response can be partial when at least one node responded; zero responding
+// nodes returns 503.
 // Ref: #/components/schemas/CollectionMeta
 type CollectionMeta struct {
 	CollectedAt time.Time `json:"collectedAt"`
@@ -152,9 +152,8 @@ func (s *CollectionMeta) SetWarnings(val []CollectionWarning) {
 	s.Warnings = val
 }
 
-// Request-time collection warning. kind=reachability with a nodeId must
-// correspond to a /nodes item with reachable=false. Other warning kinds do
-// not imply node reachability failure.
+// Request-time collection warning. kind=reachability with a nodeId must correspond to a /nodes item
+// with reachable=false. Other warning kinds do not imply node reachability failure.
 // Ref: #/components/schemas/CollectionWarning
 type CollectionWarning struct {
 	Kind WarningKind `json:"kind"`
@@ -843,9 +842,9 @@ func (*Health) getHealthRes() {}
 
 type Int64String string
 
-// Ready-to-use uri-reference links, usually absolute-from-host paths like
-// /api/v1/tables/.... Clients should not resolve these against servers.url.
-// Links are included only when they encode useful filters or joins.
+// Ready-to-use uri-reference links, usually absolute-from-host paths like /api/v1/tables/.... Clients
+// should not resolve these against servers.url. Links are included only when they encode useful
+// filters or joins.
 // Ref: #/components/schemas/LinkMap
 type LinkMap map[string]string
 
@@ -2563,6 +2562,11 @@ func (o *OptNilDateTime) SetToNull() {
 	o.Value = v
 }
 
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilDateTime) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
 // Get returns value and boolean that denotes whether value was set.
 func (o OptNilDateTime) Get() (v time.Time, ok bool) {
 	if o.Null {
@@ -2626,6 +2630,11 @@ func (o *OptNilString) SetToNull() {
 	o.Value = v
 }
 
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilString) IsEmpty() bool {
+	return !o.Set && !o.Null
+}
+
 // Get returns value and boolean that denotes whether value was set.
 func (o OptNilString) Get() (v string, ok bool) {
 	if o.Null {
@@ -2687,6 +2696,11 @@ func (o *OptNilUInt64String) SetToNull() {
 	o.Null = true
 	var v UInt64String
 	o.Value = v
+}
+
+// IsEmpty returns true if the field was omitted from the payload (not Set and not Null).
+func (o OptNilUInt64String) IsEmpty() bool {
+	return !o.Set && !o.Null
 }
 
 // Get returns value and boolean that denotes whether value was set.
@@ -3798,8 +3812,8 @@ type PauseTieringServiceUnavailable ProblemDetails
 
 func (*PauseTieringServiceUnavailable) pauseTieringRes() {}
 
-// API-owned placement relative to the table's configured targetDisk. This
-// is not a hot/cold tier vocabulary.
+// API-owned placement relative to the table's configured targetDisk. This is not a hot/cold tier
+// vocabulary.
 // Ref: #/components/schemas/Placement
 type Placement string
 
@@ -6333,12 +6347,10 @@ func (s *TieringCondition) SetPartitionId(val OptString) {
 	s.PartitionId = val
 }
 
-// Derived action the controller would issue for this partition. Each
-// actionable decision is a single convergence leg; multi-step flows
-// (e.g. the remerge strategy's consolidate, optimize, tier sequence)
-// chain through re-classification across reconcile cycles. The
-// consolidate leg co-locates a split partition's parts on the table's
-// optimizeOn side before the merge.
+// Derived action the controller would issue for this partition. Each actionable decision is a single
+// convergence leg; multi-step flows (e.g. the remerge strategy's consolidate, optimize, tier sequence)
+// chain through re-classification across reconcile cycles. The consolidate leg co-locates a split
+// partition's parts on the table's optimizeOn side before the merge.
 // Ref: #/components/schemas/TieringDecision
 type TieringDecision string
 
@@ -6451,9 +6463,8 @@ type TieringHistoryEntry struct {
 	Partition   string          `json:"partition"`
 	PartitionId string          `json:"partitionId"`
 	Action      TieringDecision `json:"action"`
-	// "success" or "error" for completed legs in history; "started" in
-	// apply/retry responses, acknowledging a leg that now runs in the
-	// background.
+	// "success" or "error" for completed legs in history; "started" in apply/retry responses,
+	// acknowledging a leg that now runs in the background.
 	Outcome    string       `json:"outcome"`
 	DurationMs int          `json:"durationMs"`
 	Bytes      UInt64String `json:"bytes"`
@@ -6598,11 +6609,10 @@ func (s *TieringHistoryResponse) SetItems(val []TieringHistoryEntry) {
 
 func (*TieringHistoryResponse) getTieringHistoryRes() {}
 
-// Structured explanation of a hold/keep verdict: which gate is holding
-// the partition, the clock it is waiting on, and — where computable —
-// when it releases. successor-activity releases at the dead-group
-// horizon unless a newer sibling receives inserts first; stalled holds
-// carry the retry schedule instead.
+// Structured explanation of a hold/keep verdict: which gate is holding the partition, the clock it is
+// waiting on, and — where computable — when it releases. successor-activity releases at the
+// dead-group horizon unless a newer sibling receives inserts first; stalled holds carry the retry
+// schedule instead.
 // Ref: #/components/schemas/TieringHoldDetail
 type TieringHoldDetail struct {
 	// One of replica-health, mutation, part-log-required, insert-quiet, physical-quiet,
@@ -6883,11 +6893,10 @@ func (s *TieringMode) UnmarshalText(data []byte) error {
 	}
 }
 
-// Where the optimize leg runs. This also decides which direction a split
-// partition's parts move to co-locate before the merge: hot pulls cold
-// strays back for the round-trip; cold appends hot strays and merges in
-// place. Cold-side merges are intended only for target disks where FINAL
-// merges are operationally acceptable.
+// Where the optimize leg runs. This also decides which direction a split partition's parts move to
+// co-locate before the merge: hot pulls cold strays back for the round-trip; cold appends hot strays
+// and merges in place. Cold-side merges are intended only for target disks where FINAL merges are
+// operationally acceptable.
 // Ref: #/components/schemas/TieringOptimizeSide
 type TieringOptimizeSide string
 
@@ -7568,9 +7577,8 @@ type TieringStatus struct {
 	Mode        TieringMode       `json:"mode"`
 	PauseState  TieringPauseState `json:"pauseState"`
 	PauseReason OptString         `json:"pauseReason"`
-	// Movoor's intent-level "active now": convergence legs currently
-	// executing, spanning the whole dispatch-to-converged window rather
-	// than the brief moment the physical operation is visible in
+	// Movoor's intent-level "active now": convergence legs currently executing, spanning the whole
+	// dispatch-to-converged window rather than the brief moment the physical operation is visible in
 	// system.moves/system.merges.
 	InFlight []TieringInFlightLeg `json:"inFlight"`
 	// Concurrent leg cap per node (nodes own independent disks and do not starve each other);

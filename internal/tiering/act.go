@@ -252,7 +252,7 @@ func (e *Executor) captureMoveBaseline(ctx context.Context, client chclient.Clie
 
 func (e *Executor) checkTableIdentity(ctx context.Context, client chclient.Client, table TableObservation) error {
 	checker, ok := e.Observer.(interface {
-		CheckTableIdentity(context.Context, chclient.Client, TableObservation) error
+		CheckTableIdentity(ctx context.Context, client chclient.Client, table TableObservation) error
 	})
 	if !ok {
 		return nil
@@ -262,7 +262,7 @@ func (e *Executor) checkTableIdentity(ctx context.Context, client chclient.Clien
 
 func (e *Executor) checkMutationsClear(ctx context.Context, client chclient.Client, table TableObservation) error {
 	checker, ok := e.Observer.(interface {
-		CheckMutationsClear(context.Context, chclient.Client, TableObservation) error
+		CheckMutationsClear(ctx context.Context, client chclient.Client, table TableObservation) error
 	})
 	if !ok {
 		return nil
@@ -272,7 +272,7 @@ func (e *Executor) checkMutationsClear(ctx context.Context, client chclient.Clie
 
 func (e *Executor) checkOptimizeFreeSpace(ctx context.Context, client chclient.Client, table TableObservation, verdict Verdict) error {
 	checker, ok := e.Observer.(interface {
-		CheckOptimizeFreeSpace(context.Context, chclient.Client, TableObservation, Verdict) error
+		CheckOptimizeFreeSpace(ctx context.Context, client chclient.Client, table TableObservation, verdict Verdict) error
 	})
 	if !ok {
 		return nil
@@ -287,7 +287,7 @@ func (e *Executor) checkOptimizeFreeSpace(ctx context.Context, client chclient.C
 // between steps without tripping on the attempt's own work.
 func (e *Executor) guardFreshInserts(ctx context.Context, client chclient.Client, table TableObservation, partitionID string) error {
 	checker, ok := e.Observer.(interface {
-		CountInsertsSince(context.Context, chclient.Client, TableObservation, string, time.Time) (uint64, error)
+		CountInsertsSince(ctx context.Context, client chclient.Client, table TableObservation, partitionID string, since time.Time) (uint64, error)
 	})
 	if !ok || table.ObservedAt.IsZero() {
 		return nil

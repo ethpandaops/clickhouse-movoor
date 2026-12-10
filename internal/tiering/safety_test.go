@@ -64,6 +64,8 @@ func (f fakeSafetyObserver) CountColdSideMerges(context.Context, chclient.Client
 
 //nolint:funlen // SQL safety fixtures stay together so query/gate sequencing remains visible.
 func TestSQLObserverSafetyQueries(t *testing.T) {
+	t.Parallel()
+
 	observer := NewSQLObserver(time.Second)
 	now := time.Now().UTC()
 
@@ -283,6 +285,8 @@ func TestSQLObserverSafetyQueries(t *testing.T) {
 
 //nolint:funlen // Edge coverage stays compact so foreign-mover SQL fixtures remain visible together.
 func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
+	t.Parallel()
+
 	observer := NewSQLObserver(time.Second)
 	table := TableObservation{Database: "db", Table: "tbl"}
 	boot := time.Now()
@@ -448,6 +452,8 @@ func mustStatementPartitions(t *testing.T, observer *SQLObserver, query string, 
 
 //nolint:funlen // Error branches are kept together to preserve the guard query sequence.
 func TestSQLObserverMoveGuardHelperErrors(t *testing.T) {
+	t.Parallel()
+
 	observer := NewSQLObserver(time.Second)
 	table := TableObservation{Database: "db", Table: "tbl"}
 	boot := time.Now()
@@ -561,6 +567,8 @@ func TestSQLObserverMoveGuardHelperErrors(t *testing.T) {
 
 //nolint:funlen // Edge coverage stays compact so observer safety fixtures remain visible together.
 func TestSQLObserverSafetyErrorBranches(t *testing.T) {
+	t.Parallel()
+
 	observer := NewSQLObserver(time.Second)
 	table := TableObservation{Database: "db", Table: "tbl", Settings: frontierSettings(), Layout: TableLayout{Generation: "old|frontier"}}
 
@@ -640,29 +648,33 @@ func TestSQLObserverSafetyErrorBranches(t *testing.T) {
 }
 
 func TestMoveStatementRowClassifierBranches(t *testing.T) {
+	t.Parallel()
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
 	mock.ExpectQuery("SELECT live").WillReturnRows(sqlmock.NewRows([]string{"query_id"}).AddRow("bad"))
 	rows, err := db.QueryContext(t.Context(), "SELECT live")
 	require.NoError(t, err)
+	defer rows.Close()
 	_, err = classifyMoveStatementRows(rows, "mine")
 	require.Error(t, err)
-	require.NoError(t, rows.Close())
 
 	db2, mock2, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db2.Close()
 	mock2.ExpectQuery("SELECT live").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}).
 		AddRow("movoor-mine", "movoor:mine", "ALTER").RowError(0, errors.New("row failed")))
-	rows, err = db2.QueryContext(t.Context(), "SELECT live")
+	rows2, err := db2.QueryContext(t.Context(), "SELECT live")
 	require.NoError(t, err)
-	_, err = classifyMoveStatementRows(rows, "mine")
+	defer rows2.Close()
+	_, err = classifyMoveStatementRows(rows2, "mine")
 	require.ErrorContains(t, err, "row failed")
-	require.NoError(t, rows.Close())
 }
 
 func TestVersionGateBranches(t *testing.T) {
+	t.Parallel()
+
 	obs := TableObservation{Version: "26.2.5.45", EffectiveMode: ModeEnforce}
 	applyVersionGate(&obs)
 	require.Empty(t, obs.Conditions)
@@ -693,6 +705,8 @@ func TestVersionGateBranches(t *testing.T) {
 }
 
 func TestExecutorStatementContextAndIdentityGuard(t *testing.T) {
+	t.Parallel()
+
 	exec := NewExecutor(slog.New(slog.DiscardHandler), nil, fakeSafetyObserver{identity: errors.New("identity changed")}, "instance")
 	ctx := exec.statementContext(t.Context(), "attempt/id", "move 1", nil)
 	require.NotNil(t, ctx)
@@ -703,6 +717,8 @@ func TestExecutorStatementContextAndIdentityGuard(t *testing.T) {
 }
 
 func TestControllerSeedAndForeignGuard(t *testing.T) {
+	t.Parallel()
+
 	db, _, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
@@ -766,6 +782,8 @@ func TestControllerSeedAndForeignGuard(t *testing.T) {
 
 //nolint:funlen // Edge coverage stays compact so controller safety fixtures remain visible together.
 func TestControllerSafetyEdgeBranches(t *testing.T) {
+	t.Parallel()
+
 	db, _, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()

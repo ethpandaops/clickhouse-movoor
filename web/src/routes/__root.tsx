@@ -1,5 +1,5 @@
 import { type JSX } from 'react';
-import { createRootRoute, HeadContent, Link, Outlet } from '@tanstack/react-router';
+import { createRootRoute, HeadContent, Link, Outlet, type ErrorComponentProps } from '@tanstack/react-router';
 import { MutationCache, QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '@/providers/ThemeProvider';
 import { Brand } from '@/components/Layout/Brand';
@@ -55,12 +55,12 @@ function RootComponent(): JSX.Element {
   );
 }
 
-function RootErrorComponent({ error }: { error: Error }): JSX.Element {
+function RootErrorComponent({ error }: ErrorComponentProps): JSX.Element {
   return (
     <div className="flex min-h-dvh items-center justify-center bg-background p-6">
       <div className="w-full max-w-md text-center">
         <h1 className="text-2xl font-bold text-foreground">Something went wrong</h1>
-        <p className="mt-2 text-sm text-muted">{error.message}</p>
+        <p className="mt-2 text-sm text-muted">{errorMessage(error)}</p>
         <button
           type="button"
           onClick={() => window.location.reload()}

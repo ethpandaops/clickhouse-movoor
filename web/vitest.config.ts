@@ -1,79 +1,97 @@
 import { defineConfig } from 'vitest/config';
-import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';
+import babel from '@rolldown/plugin-babel';
+import react, { reactCompilerPreset } from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { playwright } from '@vitest/browser-playwright';
-import react from '@vitejs/plugin-react';
+import { storybookTest } from '@storybook/addon-vitest/vitest-plugin';
 import path from 'path';
 
-/**
- * Vitest v4 config for Storybook tests.
- *
- * The storybookTest plugin MUST be at the root plugins level, and when used,
- * it affects the entire config. Therefore, we need separate configs for unit
- * and storybook tests in Vitest v4.
- *
- * Run via: pnpm test:storybook or pnpm test (default)
- * For unit tests, see vitest.config.unit.ts
- */
+const dirname = import.meta.dirname;
+
+// Package scripts raise VITEST_CHROMIUM_GC_DISK_THRESHOLD_GB so Vitest's
+// Linux workaround collects Chromium garbage after each file. Playwright
+// stores shared memory in /tmp, which consumes RAM when /tmp is a tmpfs.
+
 export default defineConfig({
-  plugins: [
-    react(),
-    storybookTest({
-      configDir: path.join(__dirname, '.storybook'),
-      tags: {
-        exclude: ['test-exclude'],
-      },
-    }),
-  ],
-  test: {
-    name: 'storybook',
-    globals: true,
-    environment: 'jsdom',
-    browser: {
-      enabled: true,
-      headless: true,
-      provider: playwright(),
-      instances: [
-        {
-          browser: 'chromium',
-        },
-      ],
+  resolve: {
+    alias: {
+      '@': path.resolve(dirname, './src'),
     },
-    setupFiles: ['./.storybook/vitest-setup.ts'],
+  },
+  test: {
+    // Bound jsdom workers even on machines with many CPU cores.
+    maxWorkers: 4,
+    globals: true,
     fakeTimers: {
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date'],
     },
-  },
-  resolve: {
-    alias: {
-      '@': path.resolve(__dirname, './src'),
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/api/**', 'src/routeTree.gen.ts', 'src/**/*.{test,stories}.{ts,tsx}', 'src/**/*.d.ts'],
     },
-  },
-  optimizeDeps: {
-    include: [
-      'react',
-      'react-dom',
-      'react-dom/client',
-      'react/jsx-dev-runtime',
-      'react/jsx-runtime',
-      '@heroicons/react/24/solid',
-      '@tanstack/react-query',
-      '@tanstack/react-router',
-      'clsx',
-      'culori',
-      'zod',
-      'zod/mini',
-      '@testing-library/jest-dom',
-      '@storybook/addon-docs',
-      '@storybook/addon-docs/blocks',
-      'msw-storybook-addon',
-      'storybook/internal/channels',
-      'storybook/internal/client-logger',
-      'storybook/internal/docs-tools',
-      'storybook/internal/preview-api',
-      'storybook/internal/preview/runtime',
-      'storybook/preview-api',
-      'storybook/test',
-      'storybook/viewport',
+    projects: [
+      {
+        // Unit tests in jsdom.
+        extends: true,
+        // Tests run what ships: compiled by React Compiler, as vite.config.ts builds.
+        plugins: [react(), babel({ presets: [reactCompilerPreset()] })],
+        test: {
+          name: 'unit',
+          environment: 'jsdom',
+          include: ['src/**/*.test.{ts,tsx}'],
+          setupFiles: ['./vitest.setup.ts'],
+        },
+      },
+      {
+        // Every story is a test: it must render and pass its play function in
+        // headless Chromium.
+        extends: true,
+        // storybookTest does not load vite.config.ts, so stories get React
+        // Compiler here, like the unit project and the builds.
+        plugins: [
+          tailwindcss(),
+          react(),
+          babel({ presets: [reactCompilerPreset()] }),
+          storybookTest({
+            configDir: path.join(dirname, '.storybook'),
+            storybookScript: 'pnpm storybook',
+            tags: { exclude: ['test-exclude'] },
+          }),
+        ],
+        optimizeDeps: {
+          include: [
+            'react',
+            'react-dom',
+            'react-dom/client',
+            'react/jsx-dev-runtime',
+            'react/jsx-runtime',
+            '@heroicons/react/24/solid',
+            '@tanstack/react-query',
+            '@tanstack/react-router',
+            'clsx',
+            'zod',
+            'zod/mini',
+            '@storybook/addon-docs',
+            '@storybook/addon-docs/blocks',
+            'msw-storybook-addon',
+            'storybook/test',
+            'storybook/viewport',
+          ],
+        },
+        test: {
+          name: 'storybook',
+          maxWorkers: 2,
+          // Finish the jsdom project before opening Chromium pages.
+          sequence: { groupOrder: 1 },
+          setupFiles: ['./.storybook/vitest-setup.ts'],
+          browser: {
+            enabled: true,
+            headless: true,
+            instances: [{ browser: 'chromium', provider: playwright() }],
+          },
+        },
+      },
     ],
   },
 });

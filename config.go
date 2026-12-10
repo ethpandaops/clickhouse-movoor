@@ -197,7 +197,7 @@ func (c *Config) ResolveTiering() error {
 // connection fields.
 //
 //nolint:gocognit // Validation stays explicit so field-specific errors remain precise.
-func (c Config) Validate() error {
+func (c *Config) Validate() error {
 	if err := validateLogging(c.Logging); err != nil {
 		return err
 	}
@@ -266,7 +266,7 @@ func (c Config) Validate() error {
 	return nil
 }
 
-func (c Config) TieringWatches() []tiering.EffectiveWatch {
+func (c *Config) TieringWatches() []tiering.EffectiveWatch {
 	watches := make([]tiering.EffectiveWatch, 0, len(c.Watches))
 	for _, watch := range c.Watches {
 		watches = append(watches, tiering.EffectiveWatch{

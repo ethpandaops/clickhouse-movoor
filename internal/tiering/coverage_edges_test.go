@@ -19,6 +19,8 @@ import (
 
 //nolint:funlen // Edge coverage stays compact so related decision/layout fixtures remain visible together.
 func TestDecisionAndLayoutEdgeCoverage(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now()
 	obs := frontierObservation(now)
 	part := obs.Partitions[2]
@@ -112,6 +114,8 @@ func TestDecisionAndLayoutEdgeCoverage(t *testing.T) {
 
 //nolint:funlen // Edge coverage stays compact so executor fixture sequencing remains visible together.
 func TestExecutorEdgeCoverage(t *testing.T) {
+	t.Parallel()
+
 	require.NotNil(t, NewExecutor(nil, nil, nil, "instance"))
 
 	db, mock, err := sqlmock.New()
@@ -155,7 +159,9 @@ func TestExecutorEdgeCoverage(t *testing.T) {
 		{PartitionID: "pid", ActiveParts: 1, Disks: []DiskPart{{Disk: "s3_cache", Parts: 1}}},
 	}}
 	retryExec := NewExecutor(slog.New(slog.DiscardHandler), nil, retryObserver, "instance")
-	retryExec.PollInterval = time.Millisecond
+	// The stall deadline must beat the next poll so the first attempt retries;
+	// the retry then verifies on its first poll, which needs no tick.
+	retryExec.PollInterval = time.Hour
 	table.Settings.OptimizeStallAfter = Duration{Duration: time.Millisecond}
 	require.NoError(t, retryExec.moveToCold(t.Context(), chclient.Client{DB: db4}, table, executorVerdict(DecisionTier, 1, 1), "attempt"))
 	require.NoError(t, mock4.ExpectationsWereMet())
@@ -233,6 +239,8 @@ func TestExecutorEdgeCoverage(t *testing.T) {
 
 //nolint:funlen // Edge coverage stays compact so SQL observer fixture sequencing remains visible together.
 func TestObserverEdgeCoverage(t *testing.T) {
+	t.Parallel()
+
 	observer := NewSQLObserver(time.Second)
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
@@ -271,18 +279,12 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, int64(1), heads["mainnet\x000"])
 
-	require.NoError(t, func() error {
-		replica, replicaErr := observer.collectReplica(t.Context(), nil, "db", "tbl", false)
-		require.Nil(t, replica)
-		return replicaErr
-	}())
-
 	db4, mock4, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db4.Close()
 	mock4.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock4.ExpectQuery("FROM system.replication_queue").WillReturnError(errors.New("queue missing"))
-	replica, err := observer.collectReplica(t.Context(), db4, "db", "tbl", true)
+	replica, err := observer.collectReplica(t.Context(), db4, "db", "tbl")
 	require.NoError(t, err)
 	require.NotNil(t, replica)
 
@@ -291,7 +293,7 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	defer db5.Close()
 	mock5.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock5.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}).AddRow("p1").RowError(0, errors.New("queue row")))
-	replica, err = observer.collectReplica(t.Context(), db5, "db", "tbl", true)
+	replica, err = observer.collectReplica(t.Context(), db5, "db", "tbl")
 	require.NoError(t, err)
 	require.Empty(t, replica.MergeQueue)
 
@@ -300,7 +302,7 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	defer db5scan.Close()
 	mock5scan.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock5scan.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv", "extra"}).AddRow("p1", "extra"))
-	replica, err = observer.collectReplica(t.Context(), db5scan, "db", "tbl", true)
+	replica, err = observer.collectReplica(t.Context(), db5scan, "db", "tbl")
 	require.NoError(t, err)
 	require.Empty(t, replica.MergeQueue)
 
@@ -309,7 +311,7 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	defer db5b.Close()
 	mock5b.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock5b.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}).AddRow("p1,p2"))
-	replica, err = observer.collectReplica(t.Context(), db5b, "db", "tbl", true)
+	replica, err = observer.collectReplica(t.Context(), db5b, "db", "tbl")
 	require.NoError(t, err)
 	require.Equal(t, []string{"p1", "p2"}, replica.MergeQueue)
 
@@ -424,11 +426,11 @@ func TestObserverEdgeCoverage(t *testing.T) {
 }
 
 func TestControllerEdgeCoverage(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	cfg.Interval = Duration{Duration: time.Hour}
-	ctrl := New(nil, []chclient.Client{{Node: chclient.Node{ID: "n1"}}}, ControllerConfig{Tiering: cfg, Watches: []EffectiveWatch{{Database: "db", Table: "tbl"}}})
-	c, ok := ctrl.(*controller)
-	require.True(t, ok)
+	c := New(nil, []chclient.Client{{Node: chclient.Node{ID: "n1"}}}, ControllerConfig{Tiering: cfg, Watches: []EffectiveWatch{{Database: "db", Table: "tbl"}}})
 	require.NoError(t, c.Start(t.Context()))
 	legCtx := c.legContext()
 	require.NoError(t, c.Stop(t.Context()))

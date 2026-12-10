@@ -118,6 +118,7 @@ func TestNewReturnsOpsServerError(t *testing.T) {
 	require.ErrorContains(t, err, "create ops server")
 }
 
+//nolint:paralleltest // swaps the package-level getWebFS hook that New reads.
 func TestNewReturnsWebFSError(t *testing.T) {
 	oldGetWebFS := getWebFS
 	t.Cleanup(func() { getWebFS = oldGetWebFS })
@@ -697,6 +698,7 @@ func TestClickHouseCollectionStatus(t *testing.T) {
 	require.Equal(t, "no configured ClickHouse node responded", unavailable.LastError)
 }
 
+//nolint:paralleltest // shortens the package-level clickHouseHealthRefreshInterval.
 func TestStartClickHouseHealthMonitor(t *testing.T) {
 	oldInterval := clickHouseHealthRefreshInterval
 	clickHouseHealthRefreshInterval = time.Millisecond

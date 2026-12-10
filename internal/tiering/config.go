@@ -270,15 +270,15 @@ func (s *TierSettings) ResolveDefaults() {
 	}
 }
 
-func (s TierSettings) Clone() TierSettings {
-	clone := s
+func (s *TierSettings) Clone() TierSettings {
+	clone := *s
 	if s.ExcludePartitions != nil {
 		clone.ExcludePartitions = append([]string(nil), s.ExcludePartitions...)
 	}
 	return clone
 }
 
-func (c Config) Validate(now time.Time) error {
+func (c *Config) Validate(now time.Time) error {
 	if err := c.Mode.Validate("tiering.mode"); err != nil {
 		return err
 	}
@@ -326,7 +326,7 @@ func (c Config) Validate(now time.Time) error {
 	return nil
 }
 
-func (s TierSettings) Validate(path string, requireAge bool) error {
+func (s *TierSettings) Validate(path string, requireAge bool) error {
 	if s.Mode != "" {
 		if err := s.Mode.Validate(path + ".mode"); err != nil {
 			return err

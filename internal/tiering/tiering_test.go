@@ -59,10 +59,10 @@ func (f fakeTableObserver) RefreshPartition(context.Context, chclient.Client, Ta
 }
 
 func TestControllerBasicsAndReconcile(t *testing.T) {
+	t.Parallel()
+
 	cfg := ControllerConfig{Tiering: DefaultConfig(), Watches: []EffectiveWatch{{Database: "db", Table: "tbl", Settings: ptrSettings(frontierSettings())}}, QueryTimeout: time.Second}
-	ctrl := New(slog.New(slog.DiscardHandler), []chclient.Client{{Node: chclient.Node{ID: "n1"}}}, cfg)
-	c, ok := ctrl.(*controller)
-	require.True(t, ok)
+	c := New(slog.New(slog.DiscardHandler), []chclient.Client{{Node: chclient.Node{ID: "n1"}}}, cfg)
 	require.NotNil(t, c.Store())
 	require.Equal(t, PauseReasonOperator, c.Pause(PauseReasonOperator).PauseReason)
 	require.Equal(t, PauseRunning, c.Resume().PauseState)
@@ -98,17 +98,15 @@ func TestControllerBasicsAndReconcile(t *testing.T) {
 }
 
 func TestControllerStartStopAndErrors(t *testing.T) {
-	offCtrl := New(slog.New(slog.DiscardHandler), []chclient.Client{{Node: chclient.Node{ID: "n1"}}}, ControllerConfig{Tiering: Config{Mode: ModeOff}})
-	off, ok := offCtrl.(*controller)
-	require.True(t, ok)
+	t.Parallel()
+
+	off := New(slog.New(slog.DiscardHandler), []chclient.Client{{Node: chclient.Node{ID: "n1"}}}, ControllerConfig{Tiering: Config{Mode: ModeOff}})
 	require.NoError(t, off.Start(t.Context()))
 	require.NoError(t, off.Stop(t.Context()))
 
 	cfg := DefaultConfig()
 	cfg.Interval = Duration{Duration: time.Millisecond}
-	noClientsCtrl := New(slog.New(slog.DiscardHandler), nil, ControllerConfig{Tiering: cfg})
-	noClients, ok := noClientsCtrl.(*controller)
-	require.True(t, ok)
+	noClients := New(slog.New(slog.DiscardHandler), nil, ControllerConfig{Tiering: cfg})
 	require.ErrorContains(t, noClients.Start(t.Context()), "at least one")
 
 	settings := frontierSettings()
@@ -129,12 +127,17 @@ func TestControllerStartStopAndErrors(t *testing.T) {
 	cancel()
 	require.NoError(t, c.Stop(t.Context()))
 
+	// A worker that has not finished: Stop gives up when its context ends.
+	c.wg.Add(1)
+	defer c.wg.Done()
 	ctxDone, cancelDone := context.WithCancel(t.Context())
 	cancelDone()
 	require.Error(t, c.Stop(ctxDone))
 }
 
 func TestControllerEnforcePhaseOffset(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	c := &controller{cfg: ControllerConfig{Tiering: cfg}}
 	settings := frontierSettings()
@@ -159,6 +162,8 @@ func TestControllerEnforcePhaseOffset(t *testing.T) {
 //
 //nolint:funlen // The async apply/retry happy paths and the validation error
 func TestControllerApply(t *testing.T) {
+	t.Parallel()
+
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
@@ -226,6 +231,8 @@ func TestControllerApply(t *testing.T) {
 }
 
 func TestControllerApplyReturnsExecutorFailure(t *testing.T) {
+	t.Parallel()
+
 	settings := frontierSettings()
 	settings.SkipOptimize = true
 	settings.Mode = ModePlan
@@ -387,6 +394,8 @@ func TestReconcileLoopPublishesBeforePhaseOffset(t *testing.T) {
 }
 
 func TestControllerApplyRespectsPause(t *testing.T) {
+	t.Parallel()
+
 	// An operator pause gates supervised writes too — both entry points, and
 	// before any node/watch/plan lookups run.
 	c := &controller{cfg: ControllerConfig{}, store: NewStore(10)}
@@ -399,6 +408,8 @@ func TestControllerApplyRespectsPause(t *testing.T) {
 }
 
 func TestControllerDispatchGates(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	cfg.Mode = ModeEnforce
 	cfg.MaxConcurrentPartitions = 1
@@ -429,6 +440,8 @@ func TestControllerDispatchGates(t *testing.T) {
 }
 
 func TestControllerDispatchBranches(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	cfg.Mode = ModeEnforce
 	cfg.MaxConcurrentPartitions = 2
@@ -472,6 +485,8 @@ func TestControllerDispatchBranches(t *testing.T) {
 }
 
 func TestControllerFinishTrainingWheels(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	cfg.Safety.PauseAfterActions = 1
 	c := &controller{cfg: ControllerConfig{Tiering: cfg}, store: NewStore(10), inFlight: map[string]InFlightLeg{"n/db/t/p": {}}, bytesInFlight: 1}
@@ -482,6 +497,8 @@ func TestControllerFinishTrainingWheels(t *testing.T) {
 }
 
 func TestControllerStalledBackoffOverlayAndRetry(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	c := &controller{
 		cfg:      ControllerConfig{Tiering: cfg},
@@ -532,6 +549,8 @@ func TestControllerStalledBackoffOverlayAndRetry(t *testing.T) {
 }
 
 func TestControllerAdaptiveResplitQuiet(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	c := &controller{cfg: ControllerConfig{Tiering: cfg}, store: NewStore(10)}
 	verdict := Verdict{NodeID: "n", Database: "db", Table: "t", PartitionID: "p", Decision: DecisionAppend, Token: "tok", BytesOnDisk: 1}
@@ -565,6 +584,8 @@ func TestControllerAdaptiveResplitQuiet(t *testing.T) {
 }
 
 func TestNoopInstrumenter(t *testing.T) {
+	t.Parallel()
+
 	var instrumenter noopInstrumenter
 	instrumenter.RecordReconcile(t.Context(), "node", "db", "tbl", "success", time.Second)
 	instrumenter.RecordAction(t.Context(), HistoryEntry{Action: DecisionTier, Outcome: "success"})
@@ -574,6 +595,8 @@ func TestNoopInstrumenter(t *testing.T) {
 }
 
 func TestControllerInFlightTracking(t *testing.T) {
+	t.Parallel()
+
 	c := &controller{cfg: ControllerConfig{}, store: NewStore(10), inFlight: make(map[string]InFlightLeg)}
 	v := Verdict{NodeID: "n1", Database: "db", Table: "tbl", Partition: "('m',1)", PartitionID: "pid", Decision: DecisionTier, BytesOnDisk: 7}
 	require.True(t, c.markSupervised(v))
@@ -591,6 +614,8 @@ func TestControllerInFlightTracking(t *testing.T) {
 }
 
 func TestTryStartCapIsPerNode(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	cfg.MaxConcurrentPartitions = 1
 	cfg.Safety.MaxBytesInFlight = Bytes{Value: 100}
@@ -606,6 +631,8 @@ func TestTryStartCapIsPerNode(t *testing.T) {
 }
 
 func TestTryStartDailyBudgetIsPerNode(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	cfg.MaxConcurrentPartitions = 2
 	cfg.Safety.MaxBytesInFlight = Bytes{Value: 1000}
@@ -622,6 +649,8 @@ func TestTryStartDailyBudgetIsPerNode(t *testing.T) {
 }
 
 func TestControllerApplyRejectsDriftedState(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now().UTC()
 	cached := frontierObservation(now)
 	cached.Database = "db"
@@ -658,6 +687,8 @@ func TestControllerApplyRejectsDriftedState(t *testing.T) {
 }
 
 func TestControllerRetryPreservesStallOnPreExecutionFailure(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now().UTC()
 	cached := frontierObservation(now)
 	cached.Database = "db"

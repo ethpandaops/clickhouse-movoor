@@ -11,6 +11,8 @@ import (
 )
 
 func TestConfigDefaultsCloneAndValidation(t *testing.T) {
+	t.Parallel()
+
 	cfg := DefaultConfig()
 	require.Equal(t, ModePlan, cfg.Mode)
 	require.Equal(t, DefaultInterval, cfg.Interval.Duration)
@@ -26,6 +28,8 @@ func TestConfigDefaultsCloneAndValidation(t *testing.T) {
 }
 
 func TestTierSettingsCloneCoversReferenceTypedFields(t *testing.T) {
+	t.Parallel()
+
 	// Primary, structural guard for Clone(): every reference-typed field
 	// (slice/map/ptr/chan) reachable from TierSettings must be deep-copied by
 	// Clone(). A new one must be added to Clone() AND this allowlist, or it
@@ -54,6 +58,8 @@ func assertNoUnhandledReferenceFields(t *testing.T, typ reflect.Type, allow map[
 }
 
 func TestResolveDefaultsFillsZeroValues(t *testing.T) {
+	t.Parallel()
+
 	var cfg Config
 	cfg.ResolveDefaults()
 	require.Equal(t, ModePlan, cfg.Mode)
@@ -80,6 +86,8 @@ func TestResolveDefaultsFillsZeroValues(t *testing.T) {
 }
 
 func TestConfigValidationErrors(t *testing.T) {
+	t.Parallel()
+
 	now := time.Now()
 	tests := []struct {
 		name string
@@ -110,6 +118,8 @@ func TestConfigValidationErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			cfg := DefaultConfig()
 			tt.mut(&cfg)
 			require.ErrorContains(t, cfg.Validate(now), tt.want)
@@ -118,6 +128,8 @@ func TestConfigValidationErrors(t *testing.T) {
 }
 
 func TestTierSettingsValidationErrors(t *testing.T) {
+	t.Parallel()
+
 	base := DefaultTierSettings()
 	base.Age = AgeSettings{Basis: AgeBasisPartitionTime, OlderThan: Duration{Duration: time.Hour}}
 	tests := []struct {
@@ -150,15 +162,20 @@ func TestTierSettingsValidationErrors(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
 			settings := base.Clone()
 			tt.mut(&settings)
 			require.ErrorContains(t, settings.Validate("tier", true), tt.want)
 		})
 	}
-	require.NoError(t, DefaultTierSettings().Validate("defaults", false))
+	defaults := DefaultTierSettings()
+	require.NoError(t, defaults.Validate("defaults", false))
 }
 
 func TestScalarParsingAndYAML(t *testing.T) {
+	t.Parallel()
+
 	for raw, want := range map[string]time.Duration{
 		"10ms":   10 * time.Millisecond,
 		"2s":     2 * time.Second,
@@ -231,6 +248,8 @@ func TestScalarParsingAndYAML(t *testing.T) {
 }
 
 func TestValidateTracing(t *testing.T) {
+	t.Parallel()
+
 	require.NoError(t, ValidateTracing("", 0))
 	require.NoError(t, ValidateTracing("otel:4317", 1))
 	require.ErrorContains(t, ValidateTracing("", -0.1), "sampleRatio")

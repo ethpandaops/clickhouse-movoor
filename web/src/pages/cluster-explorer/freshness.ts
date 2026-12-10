@@ -1,8 +1,6 @@
 /** Collection snapshot freshness, keyed to the explorer's 15s poll cadence. */
 export type CollectionFreshness = 'fresh' | 'stale' | 'dead';
 
-export const COLLECTION_POLL_MS = 15_000;
-
 /** Fresh under ~2.5 polls, stale under ~8, dead beyond that. */
 export function collectionFreshness(ageMs: number): CollectionFreshness {
   if (ageMs < 40_000) {
