@@ -1,0 +1,8 @@
+dist
+node_modules
+storybook-static
+build
+coverage
+public/mockServiceWorker.js
+src/routeTree.gen.ts
+embed.go

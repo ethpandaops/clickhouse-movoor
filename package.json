@@ -1,0 +1,20 @@
+{
+  "name": "clickhouse-movoor-workspace",
+  "private": true,
+  "packageManager": "pnpm@12.28.0",
+  "scripts": {
+    "knip": "knip",
+    "lint:api": "redocly lint api/openapi.yaml --config .redocly.yaml"
+  },
+  "devDependencies": {
+    "@redocly/cli": "2.88.0",
+    "knip": "6.54.0"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "26.15.0",
+      "onFail": "download"
+    }
+  }
+}

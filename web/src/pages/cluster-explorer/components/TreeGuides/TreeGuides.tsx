@@ -25,13 +25,12 @@ export function TreeGuides({ trail }: TreeGuidesProps): JSX.Element {
 
   return (
     <>
-      {trail
-        .slice(0, -1)
-        .map((ancestorIsLast, depth) =>
-          ancestorIsLast ? null : (
-            <span key={depth} aria-hidden className={clsx(guideLineClass, 'inset-y-0 w-px', guideColClass[depth])} />
-          )
-        )}
+      {trail.slice(0, -1).map((ancestorIsLast, depth) =>
+        ancestorIsLast ? null : (
+          // eslint-disable-next-line @eslint-react/no-array-index-key -- a guide's identity is its depth
+          <span key={depth} aria-hidden className={clsx(guideLineClass, 'inset-y-0 w-px', guideColClass[depth])} />
+        )
+      )}
       <span
         aria-hidden
         className={clsx(guideLineClass, 'top-0 w-px', trail[own] ? 'h-1/2' : 'h-full', guideColClass[own])}

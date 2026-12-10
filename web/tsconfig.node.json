@@ -25,6 +25,6 @@
       "@/*": ["./src/*"]
     }
   },
-  "include": ["vite.config.ts"],
+  "include": ["vite.config.ts", "vitest.config.ts", "openapi-ts.config.ts", ".storybook/main.ts"],
   "exclude": ["src/api/generated"]
 }

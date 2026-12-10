@@ -8,13 +8,8 @@
  * self-contained with a minimal structural type.
  */
 
-export const BASE_URL = import.meta.env.VITE_API_URL || '';
-export const PATH_PREFIX = '/api/v1';
-
-// Refetch intervals for background polling (in milliseconds).
-export const REFETCH_INTERVALS = {
-  CONFIG: 60_000,
-} as const;
+const BASE_URL = import.meta.env.VITE_API_URL || '';
+const PATH_PREFIX = '/api/v1';
 
 interface ClientConfig {
   baseUrl?: string;

@@ -28,7 +28,7 @@ func (s *server) spaHandler() http.Handler {
 }
 
 // serveIndex writes the SPA entrypoint, or a 404 when the web UI has not been
-// built into the binary (see web/embed_stub.go).
+// built into the binary (an empty web.GetFS).
 func (s *server) serveIndex(w http.ResponseWriter, r *http.Request) {
 	index, err := s.webFS.Open("index.html")
 	if err != nil {

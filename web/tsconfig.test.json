@@ -1,0 +1,19 @@
+{
+  // Tests, stories and the Storybook preview: the app's settings plus the test
+  // globals, so those types never leak into the app.
+  "extends": "./tsconfig.app.json",
+  "compilerOptions": {
+    "tsBuildInfoFile": "./node_modules/.tmp/tsconfig.test.tsbuildinfo",
+    "types": ["vite/client", "node", "vitest/globals"]
+  },
+  "include": [
+    "src/**/*.test.ts",
+    "src/**/*.test.tsx",
+    "src/**/*.stories.tsx",
+    "src/vite-env.d.ts",
+    "vitest.setup.ts",
+    ".storybook/preview.tsx",
+    ".storybook/vitest-setup.ts"
+  ],
+  "exclude": []
+}

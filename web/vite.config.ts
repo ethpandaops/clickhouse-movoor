@@ -1,5 +1,6 @@
 import { defineConfig } from 'vite';
-import react from '@vitejs/plugin-react';
+import babel from '@rolldown/plugin-babel';
+import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import { visualizer } from 'rollup-plugin-visualizer';
@@ -28,6 +29,9 @@ export default defineConfig({
     }),
     tailwindcss(),
     react(),
+    // React Compiler memoizes components and hooks; the react-hooks lint rules
+    // keep code it can compile (eslint.config.js).
+    babel({ presets: [reactCompilerPreset()] }),
     visualizer({
       open: false,
       gzipSize: true,
@@ -51,7 +55,7 @@ export default defineConfig({
   },
   resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
     },
     conditions: ['import', 'module', 'browser', 'default'],
   },

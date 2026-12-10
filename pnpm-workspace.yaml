@@ -1,0 +1,34 @@
+packages:
+  - web
+
+saveExact: true
+
+# Refuse a version published with weaker provenance than an earlier one.
+trustPolicy: no-downgrade
+
+# Refuse a version less than a day old when resolving. pnpm defaults to the
+# same age but falls back to a younger version when none is old enough, which
+# with exact pins means always; setting it makes the check strict. List a
+# package in minimumReleaseAgeExclude to take an urgent fix sooner.
+minimumReleaseAge: 1440
+
+# No dependency runs an install script. esbuild's postinstall only speeds up
+# its CLI; Vite and Storybook use its API, which is as fast without it. msw's
+# postinstall copies its service worker into public/ (package.json "msw"), which
+# is committed: after bumping msw, run `pnpm --dir web exec msw init public`.
+allowBuilds:
+  esbuild: false
+  msw: false
+
+# The repo keeps no agent skills directory, so dependencies' skills are not linked.
+permissions:
+  '@tanstack/react-router':
+    skills: false
+  '@tanstack/router-plugin':
+    skills: false
+
+overrides:
+  # typescript-eslint's experimental tsgo backend wants TypeScript 7.1 as
+  # @typescript/native; lint does not enable it, and 7.1 is not yet stable.
+  # Drop once @typescript/native is 7.1 or later.
+  '@typescript-eslint/typescript-estree>@typescript/native:peer': '>=7.0.0'

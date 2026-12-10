@@ -1,25 +1,19 @@
-import type { Preview, ReactRenderer } from '@storybook/react-vite';
+import type { Decorator, Preview } from '@storybook/react-vite';
 import { INITIAL_VIEWPORTS } from 'storybook/viewport';
 import { RouterProvider, createMemoryHistory, createRootRoute, createRouter } from '@tanstack/react-router';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { ThemeProvider } from '../src/providers/ThemeProvider';
-import { initialize, mswLoader } from 'msw-storybook-addon';
+import { setupWorker } from 'msw/browser';
+import { mswLoader } from 'msw-storybook-addon/csf3';
 import '../src/index.css';
 
 type StorybookThemeMode = 'light' | 'dark' | 'system';
-
-// Initialize MSW
-initialize({
-  onUnhandledRequest: 'bypass',
-  quiet: true,
-});
 
 const preview: Preview = {
   globalTypes: {
     themeMode: {
       name: 'Theme',
       description: 'Global theme mode',
-      defaultValue: 'system',
       toolbar: {
         icon: 'mirror',
         dynamicTitle: true,
@@ -31,9 +25,18 @@ const preview: Preview = {
       },
     },
   },
-  loaders: [mswLoader],
+  initialGlobals: {
+    themeMode: 'system',
+  },
+  loaders: [
+    mswLoader(async () => {
+      const worker = setupWorker();
+      await worker.start({ onUnhandledFrame: 'bypass', quiet: true });
+      return worker;
+    }),
+  ],
   decorators: [
-    (Story, context) => {
+    ((Story, context) => {
       const themeMode = (context.globals.themeMode as StorybookThemeMode | undefined) ?? 'system';
 
       if (typeof window !== 'undefined') {
@@ -81,8 +84,8 @@ const preview: Preview = {
           </ThemeProvider>
         </QueryClientProvider>
       );
-    },
-  ] as ReactRenderer['decorators'],
+    }) satisfies Decorator,
+  ],
   parameters: {
     msw: {
       handlers: [],

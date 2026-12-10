@@ -1,5 +1,3 @@
-//go:build webui
-
 // Package web embeds the frontend build output from web/dist/.
 package web
 

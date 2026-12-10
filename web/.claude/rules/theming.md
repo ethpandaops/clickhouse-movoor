@@ -1,14 +1,16 @@
 ---
-description: Theming and color token usage
-globs: src/**/*.tsx, src/**/*.ts, src/index.css
+paths:
+  - '**/src/**/*.tsx'
+  - '**/src/**/*.ts'
+  - '**/src/index.css'
 ---
 
 # Theming
 
-Two-tier color architecture defined in `src/index.css`:
+Two-tier colour architecture defined in `src/index.css`:
 
-- **Tier 1:** Primitive scales (neutral) with 50-950 shades
-- **Tier 2:** Semantic tokens that reference Tier 1
+- **Tier 1:** primitive scales (neutral) with 50-950 shades.
+- **Tier 2:** semantic tokens that reference tier 1.
 
 ## Semantic tokens
 
@@ -18,20 +20,17 @@ Two-tier color architecture defined in `src/index.css`:
 
 ## Usage
 
-Always use semantic tokens — never primitive scales directly (`bg-neutral-500`).
+Always use semantic tokens, never primitive scales (`bg-neutral-500`) or
+literal colours. The custom ESLint rules in `eslint-rules/`
+(`movoor/no-hardcoded-colors`, `movoor/no-primitive-color-scales`) reject both.
 
 ```tsx
-className="bg-primary text-foreground border-border"
-className="hover:bg-accent text-muted"
+<div className="border-border bg-primary text-foreground" />
+<button className="text-muted hover:bg-accent" />
 ```
 
-Programmatic access:
+## Modifying the theme
 
-```tsx
-import { useThemeColors } from '@/hooks/useThemeColors';
-const colors = useThemeColors(); // { primary, background, ... }
-```
-
-## Modifying theme
-
-Edit semantic mappings in `src/index.css` at `@layer base` (`:root` for light, `html.dark` for dark).
+Edit the semantic mappings in `src/index.css` under `@layer base` (`:root` for
+light, `html.dark` for dark). `ThemeProvider` toggles the `dark` class on
+`<html>`.

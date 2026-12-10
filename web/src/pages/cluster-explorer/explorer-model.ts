@@ -23,7 +23,7 @@ export interface PartitionGroup {
 
 const naturalCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-export function naturalCompare(a: string, b: string): number {
+function naturalCompare(a: string, b: string): number {
   return naturalCollator.compare(a, b);
 }
 

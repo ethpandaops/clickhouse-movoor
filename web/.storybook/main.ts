@@ -14,7 +14,6 @@ const config: StorybookConfig = {
     options: {},
   },
   core: {
-    builder: '@storybook/builder-vite',
     disableTelemetry: true,
   },
   staticDirs: ['../public'],
