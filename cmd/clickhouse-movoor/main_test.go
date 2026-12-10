@@ -117,8 +117,8 @@ logging: info
 metricsAddr: "127.0.0.1:-1"
 healthCheckAddr: ""
 clickhouse:
-  dialTimeout: 1ms
-  queryTimeout: 1ms
+  dialTimeout: 5s
+  queryTimeout: 5s
   nodes:
     - name: node-a
       shard: shard1
