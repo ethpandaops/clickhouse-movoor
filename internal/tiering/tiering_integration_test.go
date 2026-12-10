@@ -76,7 +76,7 @@ func TestTieringExecutorDevClickHouse2S2R(t *testing.T) {
 	watch := tiering.EffectiveWatch{Database: "movoor_it", Table: table, Settings: &settings}
 	obs, err := observer.ObserveTable(ctx, client, watch)
 	require.NoError(t, err)
-	require.Equal(t, "26.2.5.45", obs.Version)
+	require.Equal(t, "26.3.66.4", obs.Version)
 	require.True(t, obs.TargetDiskFound)
 	require.Equal(t, "hot", obs.HotVolume)
 

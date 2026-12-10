@@ -315,7 +315,7 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	mock3.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock3.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}).
 		AddRow("movoor-mine-1", "movoor:mine", "ALTER TABLE db.tbl MOVE PARTITION ID 'p' TO DISK 's3_cache'"))
-	mock3.ExpectQuery("FROM system.query_log").WithArgs(dateTime64MicrosParam(boot), "tbl").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}))
+	mock3.ExpectQuery(recentMoveStatementsQueryPattern).WithArgs(dateTime64MicrosParam(boot), "tbl").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}))
 	mock3.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnRows(sqlmock.NewRows([]string{"part_name", "target_disk_name"}))
 	mock3.ExpectQuery("FROM system.query_log").WithArgs(dateTime64MicrosParam(boot), "tbl").WillReturnRows(sqlmock.NewRows([]string{"query"}))
 	mock3.ExpectQuery("FROM system.part_log").WithArgs("db", "tbl", dateTime64MicrosParam(boot)).WillReturnRows(sqlmock.NewRows([]string{"partition_id", "part_name"}))
@@ -385,6 +385,20 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	require.Contains(t, obs.Message, "MovePart")
 	require.NoError(t, mock7.ExpectationsWereMet())
 
+	db7b, mock7b, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db7b.Close()
+	mock7b.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock7b.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}))
+	mock7b.ExpectQuery("FROM system.query_log").WithArgs(dateTime64MicrosParam(boot), "tbl").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}))
+	mock7b.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnRows(sqlmock.NewRows([]string{"part_name", "target_disk_name"}).AddRow("own-part", "s3_cache"))
+	mock7b.ExpectQuery("FROM system.query_log").WithArgs(dateTime64MicrosParam(boot), "tbl").WillReturnRows(sqlmock.NewRows([]string{"query"}))
+	mock7b.ExpectQuery("FROM system.part_log").WithArgs("db", "tbl", dateTime64MicrosParam(boot)).WillReturnRows(sqlmock.NewRows([]string{"partition_id", "part_name"}).AddRow("p", "own-part"))
+	obs, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db7b}, inFlightTable, "mine", boot)
+	require.NoError(t, err)
+	require.False(t, obs.ForeignActivity)
+	require.NoError(t, mock7b.ExpectationsWereMet())
+
 	db8, mock8, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db8.Close()
@@ -415,12 +429,17 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	require.Error(t, err)
 }
 
+// recentMoveStatementsQueryPattern fails the guard tests if the query_log
+// lookup stops accepting QueryFinish or failed-ALTER rows, or loses its
+// newest-first ordering ahead of the per-query dedup.
+const recentMoveStatementsQueryPattern = `(?s)FROM system\.query_log\s+WHERE type IN \('QueryStart', 'QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing'\).*ORDER BY query_start_time_microseconds DESC\s+LIMIT 1 BY query_id`
+
 func mustStatementPartitions(t *testing.T, observer *SQLObserver, query string, boot time.Time) map[string]struct{} {
 	t.Helper()
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
-	mock.ExpectQuery("FROM system.query_log").WithArgs(dateTime64MicrosParam(boot), "tbl").WillReturnRows(sqlmock.NewRows([]string{"query"}).AddRow(query))
+	mock.ExpectQuery(recentMoveStatementsQueryPattern).WithArgs(dateTime64MicrosParam(boot), "tbl").WillReturnRows(sqlmock.NewRows([]string{"query"}).AddRow(query))
 	partitions, err := observer.collectRecentMoveStatementPartitions(t.Context(), db, TableObservation{Table: "tbl"}, boot)
 	require.NoError(t, err)
 	require.NoError(t, mock.ExpectationsWereMet())

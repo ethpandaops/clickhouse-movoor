@@ -2,7 +2,7 @@
 set -eu
 
 CLICKHOUSE_HOST="${CLICKHOUSE_HOST:-clickhouse-shard1-replica1}"
-CLICKHOUSE_VERSION="${CLICKHOUSE_VERSION:-26.2.5.45}"
+CLICKHOUSE_VERSION="${CLICKHOUSE_VERSION:-26.3.66.4}"
 
 query() {
     clickhouse-client --host "$CLICKHOUSE_HOST" --query "$1"

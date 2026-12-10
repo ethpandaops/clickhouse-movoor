@@ -51,7 +51,7 @@ Ports:
 - Shard 1 replica 2: HTTP `8124`, native `9001`
 - Shard 2 replica 1: HTTP `8125`, native `9002`
 - Shard 2 replica 2: HTTP `8126`, native `9003`
-- RustFS (S3): API `9010`, console `9011` (`movoor` / `movoorsecret`)
+- RustFS (S3): API `9010`, console `9011` at `/rustfs/console/` (`movoor` / `movoorsecret`)
 
 Bootstrap creates:
 

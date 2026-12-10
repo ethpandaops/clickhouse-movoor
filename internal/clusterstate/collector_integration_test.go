@@ -64,7 +64,7 @@ func TestCollectorDevClickHouse2S2R(t *testing.T) {
 	require.Len(t, nodes.Items, 4)
 	for _, node := range nodes.Items {
 		require.True(t, node.Reachable, node.Node.ID)
-		require.Equal(t, "26.2.5.45", node.Version)
+		require.Equal(t, "26.3.66.4", node.Version)
 		require.Equal(t, "UTC", node.Timezone)
 		require.NotZero(t, node.UptimeSeconds)
 	}

@@ -81,7 +81,7 @@ Useful local endpoints:
 - UI/API: `http://localhost:8080`
 - health: `http://localhost:8081/healthz`
 - metrics: `http://localhost:9090/metrics`
-- RustFS (S3) console: `http://localhost:9011` (`movoor` / `movoorsecret`)
+- RustFS (S3) console: `http://localhost:9011/rustfs/console/` (`movoor` / `movoorsecret`)
 
 Reset the fixture:
 
