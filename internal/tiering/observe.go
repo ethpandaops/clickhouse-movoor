@@ -1045,7 +1045,8 @@ func (o *SQLObserver) collectFrontierHeads(ctx context.Context, db *sql.DB, layo
 }
 
 // observeReplica records a replicated table's health on obs, or a warning
-// condition when it cannot be read. Unreplicated tables have none.
+// condition when it cannot be read, leaving Replica nil so replicaGate holds
+// the table's partitions. Unreplicated tables have none.
 func (o *SQLObserver) observeReplica(ctx context.Context, db *sql.DB, obs *TableObservation) {
 	if !obs.IsReplicated {
 		return
@@ -1079,22 +1080,23 @@ func (o *SQLObserver) collectReplica(ctx context.Context, db *sql.DB, database s
 		WHERE database = ? AND table = ? AND type = 'MERGE_PARTS'
 	`, database, table)
 	if err != nil {
-		return &obs, nil
+		return nil, fmt.Errorf("read replication queue: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var partsCSV string
 		if scanErr := rows.Scan(&partsCSV); scanErr != nil {
-			return &obs, nil
+			return nil, fmt.Errorf("read replication queue: %w", scanErr)
 		}
 		if partsCSV != "" {
 			obs.MergeQueue = append(obs.MergeQueue, strings.Split(partsCSV, ",")...)
 		}
 	}
-	// Like the query and scan errors above, a failed read leaves MergeQueue
-	// partial. That makes replicaGate's replica_merge_queued check fail open;
-	// it predates the lint rule that made this ignore explicit.
-	_ = rows.Err()
+	// A partial merge queue could hide the merge replicaGate looks for, so a
+	// failed read counts as unreadable replica health.
+	if rowsErr := rows.Err(); rowsErr != nil {
+		return nil, fmt.Errorf("read replication queue: %w", rowsErr)
+	}
 	return &obs, nil
 }
 

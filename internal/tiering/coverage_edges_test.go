@@ -284,9 +284,11 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	defer db4.Close()
 	mock4.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock4.ExpectQuery("FROM system.replication_queue").WillReturnError(errors.New("queue missing"))
+	// Any failed replication_queue read makes replica health unreadable: a
+	// partial queue could hide the merge replicaGate looks for.
 	replica, err := observer.collectReplica(t.Context(), db4, "db", "tbl")
-	require.NoError(t, err)
-	require.NotNil(t, replica)
+	require.ErrorContains(t, err, "queue missing")
+	require.Nil(t, replica)
 
 	db5, mock5, err := sqlmock.New()
 	require.NoError(t, err)
@@ -294,8 +296,8 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	mock5.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock5.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}).AddRow("p1").RowError(0, errors.New("queue row")))
 	replica, err = observer.collectReplica(t.Context(), db5, "db", "tbl")
-	require.NoError(t, err)
-	require.Empty(t, replica.MergeQueue)
+	require.ErrorContains(t, err, "queue row")
+	require.Nil(t, replica)
 
 	db5scan, mock5scan, err := sqlmock.New()
 	require.NoError(t, err)
@@ -303,8 +305,8 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	mock5scan.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock5scan.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv", "extra"}).AddRow("p1", "extra"))
 	replica, err = observer.collectReplica(t.Context(), db5scan, "db", "tbl")
-	require.NoError(t, err)
-	require.Empty(t, replica.MergeQueue)
+	require.ErrorContains(t, err, "read replication queue")
+	require.Nil(t, replica)
 
 	db5b, mock5b, err := sqlmock.New()
 	require.NoError(t, err)
