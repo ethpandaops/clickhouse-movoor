@@ -12,6 +12,12 @@ this fixture is validated against. Image defaults can still be overridden with
 `CLICKHOUSE_IMAGE`, `CLICKHOUSE_KEEPER_IMAGE`, `S3_IMAGE`, and
 `S3_INIT_IMAGE`.
 
+Besides `default`, the fixture defines a `movoor_query_finish` user whose
+profile pins `log_queries_min_type = QUERY_FINISH` as a readonly constraint,
+like the default profile on the production clusters. Its queries never write
+`QueryStart` rows to `system.query_log`; the foreign-mover guard integration
+test runs as this user to cover that configuration.
+
 ClickHouse exposes three disks in this fixture:
 
 - `default`: local hot storage

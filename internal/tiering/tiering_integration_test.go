@@ -102,6 +102,150 @@ func TestTieringExecutorDevClickHouse2S2R(t *testing.T) {
 	require.Len(t, store.History(), 1)
 }
 
+// TestForeignMoveGuardDevClickHouse2S2R runs movoor's own moves and checks the
+// guard attributes them, both on a server that writes QueryStart and
+// QueryFinish rows (the default user) and on one whose profile pins
+// log_queries_min_type = QUERY_FINISH (movoor_query_finish, mirroring the
+// production clusters). Another instance's move and a plain ALTER must still
+// pause tiering.
+//
+//nolint:funlen // One scenario per configuration reads best as a single sequence of moves and guard checks.
+func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
+	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
+		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 with dev/clickhouse-2s2r running")
+	}
+
+	for _, tc := range []struct {
+		user           string
+		wantQueryStart bool
+	}{
+		{user: "default", wantQueryStart: true},
+		{user: "movoor_query_finish", wantQueryStart: false},
+	} {
+		t.Run(tc.user, func(t *testing.T) {
+			pool, err := chclient.NewPool(chclient.Config{
+				DialTimeout:  5 * time.Second,
+				QueryTimeout: 30 * time.Second,
+				Nodes: []chclient.NodeConfig{{
+					Name:    "clickhouse-shard1-replica1",
+					Shard:   "shard1",
+					Replica: "replica1",
+					DSN:     "clickhouse://" + tc.user + "@127.0.0.1:9000/default",
+				}},
+			})
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				require.NoError(t, pool.Close())
+			})
+			client := pool.Clients()[0]
+			ctx := context.Background()
+			table := fmt.Sprintf("tiering_guard_%d", time.Now().UnixNano())
+
+			_, err = client.DB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS movoor_it")
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				_, _ = client.DB.ExecContext(context.Background(), "DROP TABLE IF EXISTS movoor_it."+table)
+			})
+			_, err = client.DB.ExecContext(ctx, `
+				CREATE TABLE movoor_it.`+table+` (
+					network_id String,
+					block_number UInt64,
+					payload String
+				)
+				ENGINE = MergeTree
+				PARTITION BY (network_id, intDiv(block_number, 100))
+				ORDER BY (network_id, block_number)
+				SETTINGS storage_policy = 'movoor_tiered'
+			`)
+			require.NoError(t, err)
+			//nolint:gosec // Integration test table names are generated locally.
+			_, err = client.DB.ExecContext(ctx, `
+				INSERT INTO movoor_it.`+table+`
+				SELECT 'mainnet', (number % 3) * 100 + intDiv(number, 3), 'old' FROM numbers(30)
+				UNION ALL
+				SELECT 'mainnet', number + 1000, 'new' FROM numbers(10)
+			`)
+			require.NoError(t, err)
+			require.NoError(t, waitForParts(ctx, client, "movoor_it", table, 4))
+			time.Sleep(20 * time.Millisecond)
+
+			settings := tiering.DefaultTierSettings()
+			settings.Mode = tiering.ModeEnforce
+			settings.QuietFor = tiering.Duration{Duration: time.Millisecond}
+			settings.TierFrozenAfter = tiering.Duration{Duration: time.Millisecond}
+			settings.OptimizeStallAfter = tiering.Duration{Duration: 5 * time.Second}
+			settings.Age = tiering.AgeSettings{Basis: tiering.AgeBasisFrontier, Field: "block_number", KeepLast: 50}
+			observer := tiering.NewSQLObserver(10 * time.Second)
+			watch := tiering.EffectiveWatch{Database: "movoor_it", Table: table, Settings: &settings}
+
+			boot := time.Now()
+			move := func(instanceID string) tiering.TableObservation {
+				t.Helper()
+				obs, obsErr := observer.ObserveTable(ctx, client, watch)
+				require.NoError(t, obsErr)
+				for _, verdict := range tiering.DecideTable(obs, time.Now().UTC()) {
+					if verdict.Decision != tiering.DecisionTier {
+						continue
+					}
+					executor := tiering.NewExecutor(slog.New(slog.DiscardHandler), tiering.NewStore(10), observer, instanceID)
+					executor.PollInterval = 50 * time.Millisecond
+					entry := executor.Apply(ctx, client, obs, verdict)
+					require.Equal(t, "success", entry.Outcome, entry.Error)
+					return obs
+				}
+				require.FailNow(t, "no partition left to tier")
+				return obs
+			}
+
+			// The guard flushes query_log and part_log at most once per 500ms
+			// per observer, so each check uses a fresh one to see the move
+			// it follows.
+			checkGuard := func(obs tiering.TableObservation, since time.Time) tiering.ForeignMoveObservation {
+				t.Helper()
+				guard, guardErr := tiering.NewSQLObserver(10*time.Second).ObserveForeignMovesSince(ctx, client, obs, "it-mine", boot, since)
+				require.NoError(t, guardErr)
+				return guard
+			}
+
+			obs := move("it-mine")
+			guard := checkGuard(obs, boot)
+			require.False(t, guard.DuplicateInstance, guard.Message)
+			require.False(t, guard.ForeignActivity, guard.Message)
+
+			var queryStarts, queryFinishes uint64
+			require.NoError(t, client.DB.QueryRowContext(ctx, `
+				SELECT countIf(type = 'QueryStart'), countIf(type = 'QueryFinish')
+				FROM system.query_log
+				WHERE event_date >= today() - 1
+					AND query_kind = 'Alter'
+					AND startsWith(query_id, 'movoor-')
+					AND position(query, ?) > 0
+			`, table).Scan(&queryStarts, &queryFinishes))
+			require.Positive(t, queryFinishes)
+			require.Equal(t, tc.wantQueryStart, queryStarts > 0, "QueryStart rows: %d", queryStarts)
+
+			move("it-other")
+			guard = checkGuard(obs, boot)
+			require.True(t, guard.DuplicateInstance, guard.Message)
+
+			remaining, err := observer.ObserveTable(ctx, client, watch)
+			require.NoError(t, err)
+			var hotPartition string
+			for _, verdict := range tiering.DecideTable(remaining, time.Now().UTC()) {
+				if verdict.Decision == tiering.DecisionTier {
+					hotPartition = verdict.PartitionID
+				}
+			}
+			require.NotEmpty(t, hotPartition)
+			foreignSince := time.Now()
+			_, err = client.DB.ExecContext(ctx, "ALTER TABLE movoor_it."+table+" MOVE PARTITION ID "+tiering.QuoteString(hotPartition)+" TO DISK 's3_cache'")
+			require.NoError(t, err)
+			guard = checkGuard(obs, foreignSince)
+			require.True(t, guard.ForeignActivity, guard.Message)
+		})
+	}
+}
+
 func waitForParts(ctx context.Context, client chclient.Client, database string, table string, wantPartitions int) error {
 	deadline := time.Now().Add(10 * time.Second)
 	for time.Now().Before(deadline) {

@@ -619,6 +619,24 @@ func dateTime64MicrosParam(value time.Time) string {
 	return value.UTC().Format("2006-01-02 15:04:05.000000")
 }
 
+// recentMoveStatementsFilter selects ALTER ... MOVE PARTITION statements in
+// system.query_log that started at or after the bound boot reference, for the
+// bound table name. It accepts every row type a statement that actually ran
+// can leave: servers with log_queries_min_type = QUERY_FINISH (enforced as a
+// readonly profile constraint on our production clusters) never write
+// QueryStart rows, and default servers write both QueryStart and
+// QueryFinish. Callers keep one row per query_id. ExceptionBeforeStart is
+// excluded because such a statement never ran and moved nothing.
+const recentMoveStatementsFilter = `
+		FROM system.query_log
+		WHERE type IN ('QueryStart', 'QueryFinish', 'ExceptionWhileProcessing')
+			AND query_kind = 'Alter'
+			AND event_date >= today() - 1
+			AND query_start_time_microseconds >= toDateTime64(?, 6)
+			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
+			AND positionCaseInsensitive(query, ?) > 0
+`
+
 // collectRecentMoveStatements looks for MOVE statements that started AFTER
 // this reconciler's boot reference. Pre-boot statements are history, not live
 // overlap — a predecessor's finished moves (or the fixture's own seeding)
@@ -631,14 +649,9 @@ func (o *SQLObserver) collectRecentMoveStatements(ctx context.Context, db *sql.D
 			query_id,
 			coalesce(log_comment, '') AS log_comment,
 			query
-		FROM system.query_log
-		WHERE type = 'QueryStart'
-			AND query_kind = 'Alter'
-			AND event_date >= today() - 1
-			AND query_start_time_microseconds >= toDateTime64(?, 6)
-			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
-			AND positionCaseInsensitive(query, ?) > 0
+		`+recentMoveStatementsFilter+`
 		ORDER BY query_start_time_microseconds DESC
+		LIMIT 1 BY query_id
 		LIMIT 20
 	`, dateTime64MicrosParam(bootTime), table.Table)
 	if err != nil {
@@ -693,13 +706,8 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 func (o *SQLObserver) collectRecentMoveStatementPartitions(ctx context.Context, db *sql.DB, table TableObservation, bootTime time.Time) (map[string]struct{}, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT query
-		FROM system.query_log
-		WHERE type = 'QueryStart'
-			AND query_kind = 'Alter'
-			AND event_date >= today() - 1
-			AND query_start_time_microseconds >= toDateTime64(?, 6)
-			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
-			AND positionCaseInsensitive(query, ?) > 0
+		`+recentMoveStatementsFilter+`
+		LIMIT 1 BY query_id
 		LIMIT 100
 	`, dateTime64MicrosParam(bootTime), table.Table)
 	if err != nil {
