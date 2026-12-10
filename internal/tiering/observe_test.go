@@ -80,7 +80,7 @@ func TestSQLObserverObserveWarningsAndErrors(t *testing.T) {
 	db2, mock2, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db2.Close()
-	mock2.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", "ReplicatedMergeTree", "policy", "tuple()", uint8(1), "26.2.5.45", time.Now().UTC()))
+	mock2.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", "ReplicatedMergeTree", "policy", "tuple()", uint8(1), "26.3.66.4", time.Now().UTC()))
 	obs, err := observer.ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db2}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
 	require.NoError(t, err)
 	require.Len(t, obs.Conditions, 1)
@@ -89,7 +89,7 @@ func TestSQLObserverObserveWarningsAndErrors(t *testing.T) {
 	dbUnsupported, mockUnsupported, err := sqlmock.New()
 	require.NoError(t, err)
 	defer dbUnsupported.Close()
-	mockUnsupported.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", "Distributed", "policy", "(network_id, intDiv(block_number, 100))", uint8(0), "26.2.5.45", time.Now().UTC()))
+	mockUnsupported.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", "Distributed", "policy", "(network_id, intDiv(block_number, 100))", uint8(0), "26.3.66.4", time.Now().UTC()))
 	obs, err = observer.ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: dbUnsupported}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
 	require.NoError(t, err)
 	require.Equal(t, "unsupported_engine", obs.Conditions[0].Code)
@@ -194,7 +194,7 @@ func expectObserveSuccess(mock sqlmock.Sqlmock, now time.Time, mergingPartitionI
 }
 
 func expectMetadata(mock sqlmock.Sqlmock, engine string, partitionKey string, now time.Time) {
-	mock.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", engine, "policy", partitionKey, uint8(1), "26.2.5.45", now))
+	mock.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", engine, "policy", partitionKey, uint8(1), "26.3.66.4", now))
 }
 
 func expectParts(mock sqlmock.Sqlmock, now time.Time) {

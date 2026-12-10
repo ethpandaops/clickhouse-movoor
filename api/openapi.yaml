@@ -1458,7 +1458,7 @@ components:
             version:
               type: string
               examples:
-                - 26.2.5.45
+                - 26.3.66.4
             timezone:
               type: string
               examples:

@@ -34,7 +34,8 @@ make build WEB=1        # build the binary with the real UI embedded
   Dependabot proposes weekly bumps of both, except the Go and pnpm image
   versions, which move with their other pins, and the fixture's ClickHouse
   images, which track the production clusters' version (26.3.66.4: the
-  compose file, `verify.sh` and the integration tests' version asserts).
+  compose file, `verify.sh`, the integration tests' version asserts, and the
+  executor's validated version in `applyVersionGate`).
 - Run Go through `make`. Run directly, Go needs `GOWORK=off` and a `web/dist`
   for `web/embed.go`: `make web-placeholder` creates a stub. Never commit
   `web/dist`.

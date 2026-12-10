@@ -906,6 +906,10 @@ func parseColumnTimezone(columnType string) string {
 	return value
 }
 
+// applyVersionGate checks the server against the ClickHouse version the
+// executor is validated on: 26.3.x, what production runs and the
+// dev/clickhouse-2s2r fixture pins. Another major downgrades enforce to plan;
+// another minor only warns.
 func applyVersionGate(obs *TableObservation) {
 	major, minor, ok := clickHouseMajorMinor(obs.Version)
 	if !ok {
@@ -916,11 +920,11 @@ func applyVersionGate(obs *TableObservation) {
 		if obs.EffectiveMode == ModeEnforce {
 			obs.EffectiveMode = ModePlan
 		}
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "clickhouse_major_unvalidated", "ClickHouse major version is outside the validated 26.2.x executor corpus; enforce is downgraded to plan", obs.Node.ID, obs.Database, obs.Table, "", ""))
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "clickhouse_major_unvalidated", "ClickHouse major version is outside the validated 26.3.x executor corpus; enforce is downgraded to plan", obs.Node.ID, obs.Database, obs.Table, "", ""))
 		return
 	}
-	if minor != 2 {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "clickhouse_minor_unvalidated", "ClickHouse minor version differs from the validated 26.2.x executor corpus", obs.Node.ID, obs.Database, obs.Table, "", ""))
+	if minor != 3 {
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "clickhouse_minor_unvalidated", "ClickHouse minor version differs from the validated 26.3.x executor corpus", obs.Node.ID, obs.Database, obs.Table, "", ""))
 	}
 }
 
