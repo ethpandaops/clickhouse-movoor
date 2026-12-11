@@ -75,15 +75,6 @@ signs:
     artifacts: checksum
     output: true
 
-docker_signs:
-  - cmd: cosign
-    output: true
-    args:
-      - sign
-      - "${artifact}"
-      - "--yes"
-    artifacts: all
-
 changelog:
   use: github
   sort: asc
