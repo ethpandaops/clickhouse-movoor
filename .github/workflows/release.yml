@@ -68,6 +68,31 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           CLICKHOUSE_MOVOOR_PUBLISH_DOCKER: ${{ env.CLICKHOUSE_MOVOOR_PUBLISH_DOCKER }}
 
+      # goreleaser's docker_signs signs once per tag, and every tag here points
+      # at the same digest, so Rekor gets duplicate entries and rejects the
+      # later ones. Sign each pushed digest once instead.
+      - name: Sign images
+        if: env.CLICKHOUSE_MOVOOR_PUBLISH_DOCKER == '1'
+        run: |
+          refs=$(jq -r '.[]
+            | select(.type == "Docker Image" or .type == "Published Docker Image" or .type == "Docker Manifest")
+            | select(.name | startswith("ghcr.io/ethpandaops/"))
+            | select((.extra.Digest // "") != "")
+            | (.name | sub(":[^:/]+$"; "")) + "@" + .extra.Digest' dist/artifacts.json | sort -u)
+          if [[ -z $refs ]]; then
+            echo "::error::goreleaser pushed no images with digests"
+            exit 1
+          fi
+          for ref in $refs; do
+            for attempt in 1 2 3 4 5; do
+              cosign sign --yes "$ref" && break
+              if (( attempt == 5 )); then
+                exit 1
+              fi
+              sleep $(( attempt * 30 ))
+            done
+          done
+
       - name: Attest images
         id: attest
         if: env.CLICKHOUSE_MOVOOR_PUBLISH_DOCKER == '1'
