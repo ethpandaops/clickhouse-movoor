@@ -98,12 +98,13 @@ func TestSQLObserverObserveWarningsAndErrors(t *testing.T) {
 	db3, mock3, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db3.Close()
+	mock3.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(time.Now().UTC(), civilDate(time.Now().UTC())))
+	mock3.ExpectQuery("FROM system.part_log").WillReturnError(errors.New("partlog failed"))
 	expectMetadata(mock3, "ReplicatedMergeTree", "(network_id, intDiv(block_number, 100))", time.Now().UTC())
 	mock3.ExpectQuery("FROM system.storage_policies").WillReturnError(errors.New("storage failed"))
 	mock3.ExpectQuery("SELECT toString").WillReturnError(errors.New("heads failed"))
 	mock3.ExpectQuery("FROM system.replicas").WillReturnError(errors.New("replica failed"))
 	mock3.ExpectQuery("FROM system.mutations").WillReturnError(errors.New("mutations failed"))
-	mock3.ExpectQuery("FROM system.part_log").WillReturnError(errors.New("partlog failed"))
 	mock3.ExpectQuery("FROM system.parts").WillReturnError(errors.New("parts failed"))
 	_, err = observer.ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db3}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
 	require.ErrorContains(t, err, "parts failed")
@@ -176,6 +177,13 @@ func TestSQLObserverRefreshPartition(t *testing.T) {
 }
 
 func expectObserveSuccess(mock sqlmock.Sqlmock, now time.Time, mergingPartitionIDs ...string) {
+	expectEvidence(mock, now, now.Add(-time.Hour), now.Add(-2*time.Hour))
+	expectObserveTable(mock, now, mergingPartitionIDs...)
+}
+
+// expectObserveTable expects one observation's queries after its part_log
+// evidence.
+func expectObserveTable(mock sqlmock.Sqlmock, now time.Time, mergingPartitionIDs ...string) {
 	expectMetadata(mock, "ReplicatedMergeTree", "(network_id, intDiv(block_number, 100))", now)
 	mock.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).
 		AddRow("policy", "hot", uint64(1), "default", 1.0).
@@ -184,13 +192,23 @@ func expectObserveSuccess(mock sqlmock.Sqlmock, now time.Time, mergingPartitionI
 	mock.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}))
 	mock.ExpectQuery("FROM system.mutations").WillReturnRows(sqlmock.NewRows([]string{"mutation_id", "command", "is_done", "parts_to_do", "parts_to_do_names_csv", "latest_failed_part", "latest_fail_reason"}))
-	mock.ExpectQuery("FROM system.part_log").WillReturnRows(sqlmock.NewRows([]string{"partition_id", "latest_new_part", "latest_any", "min_event_time"}).AddRow("pid", now.Add(-time.Hour), now.Add(-time.Hour), now.Add(-2*time.Hour)))
 	mergeRows := sqlmock.NewRows([]string{"partition_id"})
 	for _, partitionID := range mergingPartitionIDs {
 		mergeRows.AddRow(partitionID)
 	}
 	mock.ExpectQuery("FROM system.merges").WillReturnRows(mergeRows)
 	expectParts(mock, now)
+}
+
+// expectEvidence expects one shared part_log evidence read holding a single
+// event day for db.tbl partition pid.
+func expectEvidence(mock sqlmock.Sqlmock, now time.Time, latest time.Time, earliest time.Time) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(now, civilDate(now)))
+	mock.ExpectQuery("FROM system.part_log").WillReturnRows(evidenceRows().AddRow("db", "tbl", "pid", civilDate(latest), latest, latest, earliest))
+}
+
+func evidenceRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"database", "table", "partition_id", "event_date", "latest_new_part", "latest_any", "min_event_time"})
 }
 
 func expectMetadata(mock sqlmock.Sqlmock, engine string, partitionKey string, now time.Time) {

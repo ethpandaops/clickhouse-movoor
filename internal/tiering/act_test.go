@@ -354,9 +354,13 @@ type fakeInsertObserver struct {
 	*fakeRefreshObserver
 	insertCount uint64
 	insertErr   error
+	since       *time.Time
 }
 
-func (f fakeInsertObserver) CountInsertsSince(context.Context, chclient.Client, TableObservation, string, time.Time) (uint64, error) {
+func (f fakeInsertObserver) CountInsertsSince(_ context.Context, _ chclient.Client, _ TableObservation, _ string, since time.Time) (uint64, error) {
+	if f.since != nil {
+		*f.since = since
+	}
 	if f.insertErr != nil {
 		return 0, f.insertErr
 	}
@@ -383,8 +387,19 @@ func TestExecutorAbortsOnFreshInserts(t *testing.T) {
 	require.Equal(t, "error", entry.Outcome)
 	require.Contains(t, entry.Error, "fresh inserts")
 
-	clean := NewExecutor(slog.New(slog.DiscardHandler), nil, fakeInsertObserver{fakeRefreshObserver: &fakeRefreshObserver{}}, "instance")
+	var since time.Time
+	clean := NewExecutor(slog.New(slog.DiscardHandler), nil, fakeInsertObserver{fakeRefreshObserver: &fakeRefreshObserver{}, since: &since}, "instance")
 	require.NoError(t, clean.guardFreshInserts(t.Context(), chclient.Client{}, table, "pid"))
+	require.Equal(t, table.ObservedAt, since)
+	// Inserts after a shared part_log read that preceded the observation
+	// were invisible to the decision, so the re-check starts at the read.
+	table.PartLogReadAt = table.ObservedAt.Add(-time.Minute)
+	require.NoError(t, clean.guardFreshInserts(t.Context(), chclient.Client{}, table, "pid"))
+	require.Equal(t, table.PartLogReadAt.Add(-partLogFlushMargin), since)
+	// An insert older than quietFor could not have held the partition.
+	table.Settings.QuietFor = Duration{Duration: 5 * time.Second}
+	require.NoError(t, clean.guardFreshInserts(t.Context(), chclient.Client{}, table, "pid"))
+	require.Equal(t, table.PartLogReadAt.Add(-5*time.Second), since)
 
 	erring := NewExecutor(slog.New(slog.DiscardHandler), nil, fakeInsertObserver{fakeRefreshObserver: &fakeRefreshObserver{}, insertErr: errors.New("part_log failed")}, "instance")
 	require.ErrorContains(t, erring.optimize(t.Context(), chclient.Client{}, table, executorVerdict(DecisionOptimize, 2, 100), "attempt"), "part_log failed")

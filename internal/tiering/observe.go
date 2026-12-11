@@ -27,6 +27,9 @@ type SQLObserver struct {
 	// its own flush against the same node within the same tick.
 	flushMu   sync.Mutex
 	lastFlush map[string]time.Time
+
+	evidenceMu sync.Mutex
+	evidence   *partLogEvidenceCache
 }
 
 type TableObservation struct {
@@ -46,6 +49,7 @@ type TableObservation struct {
 	Version           string
 	ObservedAt        time.Time
 	PartLogMinTime    *time.Time
+	PartLogReadAt     time.Time
 	Replica           *ReplicaObservation
 	Mutations         []MutationObservation
 	Partitions        []PartitionObservation
@@ -143,11 +147,32 @@ func NewSQLObserver(queryTimeout time.Duration) *SQLObserver {
 	return &SQLObserver{QueryTimeout: queryTimeout}
 }
 
+// sharePartLogEvidence makes every table on a node draw its part_log evidence
+// from one batched read covering all watches, reused for freshFor. Without
+// it each observation refreshes the evidence itself.
+func (o *SQLObserver) sharePartLogEvidence(watches []EffectiveWatch, freshFor time.Duration) {
+	o.evidenceMu.Lock()
+	defer o.evidenceMu.Unlock()
+	o.evidence = newPartLogEvidenceCache(watches, freshFor)
+}
+
+func (o *SQLObserver) partLogEvidence() *partLogEvidenceCache {
+	o.evidenceMu.Lock()
+	defer o.evidenceMu.Unlock()
+	if o.evidence == nil {
+		o.evidence = newPartLogEvidenceCache(nil, 0)
+	}
+	return o.evidence
+}
+
 //nolint:gocognit // Observation intentionally keeps the node-scoped query sequence explicit.
 func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, watch EffectiveWatch) (TableObservation, error) {
 	if watch.Settings == nil {
 		return TableObservation{}, errors.New("watch has no tier settings")
 	}
+	// Evidence comes first: waiting for another table's shared read must not
+	// eat into this observation's query timeout.
+	evidence, evidenceErr := o.partLogEvidence().tableEvidence(ctx, o, client, watch.Database, watch.Table, partLogLookbackDays(*watch.Settings))
 	queryCtx, cancel := o.queryContext(ctx)
 	defer cancel()
 
@@ -201,11 +226,11 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 	} else {
 		obs.Mutations = mutations
 	}
-	events, minEvent, err := o.collectPartLogEvidence(queryCtx, client.DB, obs.Database, obs.Table, partLogLookbackDays(obs.Settings))
-	if err != nil {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "part_log_unreadable", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
+	if evidenceErr != nil {
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "part_log_unreadable", evidenceErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
 	} else {
-		obs.PartLogMinTime = minEvent
+		obs.PartLogMinTime = evidence.minEvent
+		obs.PartLogReadAt = evidence.readAt
 	}
 	merging, err := o.collectRunningMerges(queryCtx, client.DB, obs.Database, obs.Table)
 	if err != nil {
@@ -216,7 +241,7 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 		return TableObservation{}, err
 	}
 	for i := range partitions {
-		if event, ok := events[partitions[i].PartitionID]; ok {
+		if event, ok := evidence.partitions[partitions[i].PartitionID]; ok {
 			partitions[i].LatestNewPart = event.LatestNewPart
 			partitions[i].LatestPartLogEvent = event.LatestAny
 		}
@@ -614,6 +639,11 @@ func dateTime64MicrosParam(value time.Time) string {
 	return value.UTC().Format("2006-01-02 15:04:05.000000")
 }
 
+// sinceParamPrefix binds a query's first parameter, rendered by
+// dateTime64MicrosParam, as `since`.
+const sinceParamPrefix = `
+		WITH toDateTime64(?, 6) AS since`
+
 // recentMoveStatementsFilter selects ALTER ... MOVE PARTITION statements in
 // system.query_log that started at or after the bound boot reference, for the
 // bound table name. It accepts every row type a statement that actually ran
@@ -624,12 +654,18 @@ func dateTime64MicrosParam(value time.Time) string {
 // or killed ALTER as ExceptionBeforeStart even after it moved parts, so that
 // type counts too. Finish rows exist only while
 // log_queries_min_query_duration_ms is 0, because async moves log 0 ms.
+// Every row of a statement is logged at or after its start, so the
+// event_time bound drops nothing the start-time predicate keeps; it lets
+// query_log's event_time index skip what precedes the bound, where the start
+// time alone made every call scan two days of query_log. Queries bind the
+// bound once, as `since`, through sinceParamPrefix.
 const recentMoveStatementsFilter = `
 		FROM system.query_log
 		WHERE type IN ('QueryStart', 'QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
 			AND query_kind = 'Alter'
 			AND event_date >= today() - 1
-			AND query_start_time_microseconds >= toDateTime64(?, 6)
+			AND event_time >= toDateTime(since)
+			AND query_start_time_microseconds >= since
 			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
 			AND positionCaseInsensitive(query, ?) > 0
 `
@@ -641,7 +677,7 @@ const recentMoveStatementsFilter = `
 // still-running moves are caught by the event layer (system.moves) instead,
 // which drains naturally.
 func (o *SQLObserver) collectRecentMoveStatements(ctx context.Context, db *sql.DB, table TableObservation, instanceID string, bootTime time.Time) (ForeignMoveObservation, error) {
-	rows, err := db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, sinceParamPrefix+`
 		SELECT
 			query_id,
 			coalesce(log_comment, '') AS log_comment,
@@ -707,7 +743,7 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 }
 
 func (o *SQLObserver) collectRecentMoveStatementPartitions(ctx context.Context, db *sql.DB, table TableObservation, bootTime time.Time) (map[string]struct{}, error) {
-	rows, err := db.QueryContext(ctx, `
+	rows, err := db.QueryContext(ctx, sinceParamPrefix+`
 		SELECT query
 		`+recentMoveStatementsFilter+`
 		ORDER BY query_start_time_microseconds DESC
@@ -1165,52 +1201,6 @@ func partLogLookbackDays(settings TierSettings) int {
 		maxResplitQuiet,
 	) + 48*time.Hour
 	return int(lookback/(24*time.Hour)) + 1
-}
-
-func (o *SQLObserver) collectPartLogEvidence(ctx context.Context, db *sql.DB, database string, table string, lookbackDays int) (map[string]partLogEvidence, *time.Time, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT
-			partition_id,
-			maxIf(event_time, event_type = 'NewPart') AS latest_new_part,
-			max(event_time) AS latest_any,
-			min(event_time) AS min_event_time
-		FROM system.part_log
-		WHERE database = ? AND table = ?
-			AND event_date >= today() - ?
-		GROUP BY partition_id
-	`, database, table, lookbackDays)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-
-	out := make(map[string]partLogEvidence)
-	var minObserved *time.Time
-	for rows.Next() {
-		var id string
-		var latestNew sql.NullTime
-		var latestAny sql.NullTime
-		var minEvent sql.NullTime
-		if scanErr := rows.Scan(&id, &latestNew, &latestAny, &minEvent); scanErr != nil {
-			return nil, nil, scanErr
-		}
-		evidence := partLogEvidence{}
-		// maxIf returns the epoch zero when no rows match the condition — a
-		// partition with merge/move events but no inserts must read as
-		// "no insert evidence", not "inserted in 1970".
-		if latestNew.Valid && latestNew.Time.Unix() > 0 {
-			evidence.LatestNewPart = &latestNew.Time
-		}
-		if latestAny.Valid && latestAny.Time.Unix() > 0 {
-			evidence.LatestAny = &latestAny.Time
-		}
-		if minEvent.Valid && (minObserved == nil || minEvent.Time.Before(*minObserved)) {
-			t := minEvent.Time
-			minObserved = &t
-		}
-		out[id] = evidence
-	}
-	return out, minObserved, rows.Err()
 }
 
 func (o *SQLObserver) collectPartitionRollup(ctx context.Context, db *sql.DB, table TableObservation) ([]PartitionObservation, error) {

@@ -292,7 +292,17 @@ func (e *Executor) guardFreshInserts(ctx context.Context, client chclient.Client
 	if !ok || table.ObservedAt.IsZero() {
 		return nil
 	}
-	count, err := checker.CountInsertsSince(ctx, client, table, partitionID, table.ObservedAt)
+	// Shared part_log evidence can be older than the observation; inserts
+	// after that read are what the decision could not see, as are inserts
+	// stamped just before it but not yet flushed to part_log (7.5s by
+	// default). The margin stops at quietFor, since an older insert could not
+	// have held the partition anyway, and our own legs emit no NewPart.
+	since := table.ObservedAt
+	margin := min(partLogFlushMargin, table.Settings.QuietFor.Duration)
+	if readFrom := table.PartLogReadAt.Add(-margin); !table.PartLogReadAt.IsZero() && readFrom.Before(since) {
+		since = readFrom
+	}
+	count, err := checker.CountInsertsSince(ctx, client, table, partitionID, since)
 	if err != nil {
 		return err
 	}
