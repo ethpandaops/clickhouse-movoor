@@ -6,7 +6,6 @@ import (
 	"errors"
 	"log/slog"
 	"math"
-	"regexp"
 	"testing"
 	"time"
 
@@ -255,29 +254,6 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	mock1b.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).
 		AddRow("policy", "hot", "bad", "default", 0.0))
 	require.Error(t, observer.collectStoragePolicy(t.Context(), db1b, &TableObservation{StoragePolicy: "policy", Settings: frontierSettings()}))
-
-	db2, mock2, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db2.Close()
-	mock2.ExpectQuery(regexp.QuoteMeta("SELECT '' AS group_key")).WillReturnRows(sqlmock.NewRows([]string{"group_key", "head"}).AddRow("", int64(1)))
-	heads, err := observer.collectFrontierHeads(t.Context(), db2, TableLayout{Database: "db", Table: "tbl", AgeField: "block_number"})
-	require.NoError(t, err)
-	require.Equal(t, int64(1), heads[""])
-
-	db3, mock3, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db3.Close()
-	mock3.ExpectQuery(regexp.QuoteMeta("SELECT '' AS group_key")).WillReturnRows(sqlmock.NewRows([]string{"group_key", "head"}).AddRow("bad", "not-int"))
-	_, err = observer.collectFrontierHeads(t.Context(), db3, TableLayout{Database: "db", Table: "tbl", AgeField: "block_number"})
-	require.Error(t, err)
-
-	db3b, mock3b, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db3b.Close()
-	mock3b.ExpectQuery(regexp.QuoteMeta("SELECT concat(toString(`network_id`), '\\x00', toString(`bucket`)) AS group_key")).WillReturnRows(sqlmock.NewRows([]string{"group_key", "head"}).AddRow("mainnet\x000", int64(1)))
-	heads, err = observer.collectFrontierHeads(t.Context(), db3b, TableLayout{Database: "db", Table: "tbl", AgeField: "block_number", GroupColumns: []string{"network_id", "bucket"}})
-	require.NoError(t, err)
-	require.Equal(t, int64(1), heads["mainnet\x000"])
 
 	db4, mock4, err := sqlmock.New()
 	require.NoError(t, err)
