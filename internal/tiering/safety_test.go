@@ -266,7 +266,7 @@ func expectGuardClock(mock sqlmock.Sqlmock) {
 func expectGuardPrelude(mock sqlmock.Sqlmock) {
 	expectGuardClock(mock)
 	mock.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows())
+	mock.ExpectQuery("FROM system.processes").WithArgs("tbl", sqlmock.AnyArg()).WillReturnRows(liveRows())
 }
 
 // expectStatementRead expects one node-wide read of query_log MOVE
@@ -299,7 +299,7 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	defer db.Close()
 	expectGuardClock(mock)
 	mock.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows().AddRow("movoor-other-1", "movoor:other", move))
+	mock.ExpectQuery("FROM system.processes").WithArgs("tbl", sqlmock.AnyArg()).WillReturnRows(liveRows().AddRow("movoor-other-1", "movoor:other", move))
 	obs, err := NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db}, table, "mine", boot)
 	require.NoError(t, err)
 	require.True(t, obs.DuplicateInstance)
@@ -310,7 +310,7 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	defer db2.Close()
 	expectGuardClock(mock2)
 	mock2.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock2.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows().AddRow("", "", move))
+	mock2.ExpectQuery("FROM system.processes").WithArgs("tbl", sqlmock.AnyArg()).WillReturnRows(liveRows().AddRow("", "", move))
 	obs, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db2}, table, "mine", boot)
 	require.NoError(t, err)
 	require.True(t, obs.ForeignActivity)
@@ -323,7 +323,8 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	defer db3.Close()
 	expectGuardClock(mock3)
 	mock3.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock3.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows().AddRow("movoor-mine-1", "movoor:mine", move))
+	// Only statements started at or after boot count as live.
+	mock3.ExpectQuery(`(?s)FROM system\.processes.*elapsed.*>= toDateTime64\(\?, 6\)`).WithArgs("tbl", dateTime64MicrosParam(boot)).WillReturnRows(liveRows().AddRow("movoor-mine-1", "movoor:mine", move))
 	expectStatementRead(mock3, bootArg, boot, statementRows())
 	mock3.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnRows(moveRows())
 	mock3.ExpectQuery(partLogSincePattern).WithArgs(dateTime64MicrosParam(since), "db", "tbl").WillReturnRows(movePartRows())
@@ -654,7 +655,7 @@ func TestSQLObserverSafetyErrorBranches(t *testing.T) {
 	defer db4.Close()
 	expectGuardClock(mock4)
 	mock4.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock4.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnError(errors.New("processes failed"))
+	mock4.ExpectQuery("FROM system.processes").WithArgs("tbl", sqlmock.AnyArg()).WillReturnError(errors.New("processes failed"))
 	_, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db4}, table, "mine", time.Now())
 	require.ErrorContains(t, err, "processes failed")
 
@@ -663,7 +664,7 @@ func TestSQLObserverSafetyErrorBranches(t *testing.T) {
 	defer db5.Close()
 	expectGuardClock(mock5)
 	mock5.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
-	mock5.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}))
+	mock5.ExpectQuery("FROM system.processes").WithArgs("tbl", sqlmock.AnyArg()).WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}))
 	mock5.ExpectQuery("FROM system.query_log").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnError(errors.New("query_log failed"))
 	_, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db5}, table, "mine", time.Now())
 	require.ErrorContains(t, err, "query_log failed")
@@ -771,7 +772,7 @@ func TestExecutorStatementContextAndIdentityGuard(t *testing.T) {
 
 	err := exec.moveToCold(t.Context(), chclient.Client{}, executorTable(true), executorVerdict(DecisionTier, 1, 1), "attempt")
 	require.ErrorContains(t, err, "identity changed")
-	require.Equal(t, "unknown", exec.sanitizeQueryID(""))
+	require.Equal(t, "unknown", sanitizeQueryID(""))
 }
 
 func TestControllerSeedAndForeignGuard(t *testing.T) {
@@ -800,7 +801,19 @@ func TestControllerSeedAndForeignGuard(t *testing.T) {
 	require.False(t, c.guardForeignMovers(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}}, table))
 	require.Equal(t, PauseReasonDuplicateInstance, c.store.Status().PauseReason)
 
-	c.store.Resume()
+	// A duplicate-instance pause outlasts clean scans until no other
+	// instance's statement has been seen for duplicateInstanceHold, then
+	// clears without a restart.
+	c.observer = fakeSafetyObserver{}
+	require.True(t, c.guardForeignMovers(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}}, table))
+	require.True(t, c.guardForeignMovers(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}}, table))
+	require.Equal(t, PauseReasonDuplicateInstance, c.store.Status().PauseReason)
+	c.mu.Lock()
+	c.lastDuplicate = time.Now().Add(-duplicateInstanceHold)
+	c.mu.Unlock()
+	require.True(t, c.guardForeignMovers(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}}, table))
+	require.Equal(t, PauseRunning, c.store.Status().PauseState)
+
 	c.observer = fakeSafetyObserver{move: ForeignMoveObservation{ForeignActivity: true, Message: "manual"}}
 	require.False(t, c.guardForeignMovers(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}}, table))
 	require.Equal(t, PauseReasonForeignMover, c.store.Status().PauseReason)
@@ -1068,4 +1081,28 @@ func TestControllerOwnLegExemption(t *testing.T) {
 	c.exemptOwnLegLocked(flightKey(done), now.Add(ownLegExemption))
 	c.mu.Unlock()
 	require.Equal(t, []string{"done", "moving"}, c.ownPartitionIDs(key, now.Add(2*ownLegExemption-time.Minute)))
+}
+
+// Production instance IDs are movoor-<version>-<pid>, and the query ID
+// carries the instance ID with its dots sanitized, so the query ID alone
+// must identify this instance's statements and tell another's apart.
+func TestClassifyMoveStatementProductionInstanceIDs(t *testing.T) {
+	t.Parallel()
+
+	const mine = "movoor-0.0.10-1"
+	ours := "movoor-" + sanitizeQueryID(mine+"-clickhouse-raw-1-0-default-tbl-pid-20261211T140453.535000000-move-1")
+	require.Equal(t, moveStatementOurs, classifyMoveStatement(ours, "movoor:"+mine, mine))
+	require.Equal(t, moveStatementOurs, classifyMoveStatement(ours, "", mine))
+	otherPID := "movoor-" + sanitizeQueryID("movoor-0.0.10-12-clickhouse-raw-1-0-default-tbl-pid-x-move-1")
+	require.Equal(t, moveStatementDuplicate, classifyMoveStatement(otherPID, "movoor:movoor-0.0.10-12", mine))
+	predecessor := "movoor-" + sanitizeQueryID("movoor-0.0.9-1-clickhouse-raw-1-0-default-tbl-pid-x-move-1")
+	require.Equal(t, moveStatementDuplicate, classifyMoveStatement(predecessor, "movoor:movoor-0.0.9-1", mine))
+	require.Equal(t, moveStatementForeign, classifyMoveStatement("3f2a-uuid", "", mine))
+
+	// The pause names the statement that caused it.
+	observation, found := moveStatementObservation(predecessor, "movoor:movoor-0.0.9-1", mine, "running")
+	require.True(t, found)
+	require.True(t, observation.DuplicateInstance)
+	require.Contains(t, observation.Message, predecessor)
+	require.Contains(t, observation.Message, "movoor:movoor-0.0.9-1")
 }

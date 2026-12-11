@@ -181,13 +181,8 @@ func classifyRecentMoveStatements(statements []moveStatement, table string, inst
 		if statement.logged.Before(loggedSince) || !statement.names(table) {
 			continue
 		}
-		switch classifyMoveStatement(statement.queryID, statement.logComment, instanceID) {
-		case moveStatementOurs:
-			continue
-		case moveStatementDuplicate:
-			return ForeignMoveObservation{DuplicateInstance: true, Message: "another movoor instance issued ALTER MOVE on this node"}
-		case moveStatementForeign:
-			return ForeignMoveObservation{ForeignActivity: true, Message: "foreign ALTER MOVE activity observed on this node"}
+		if observation, found := moveStatementObservation(statement.queryID, statement.logComment, instanceID, "logged"); found {
+			return observation
 		}
 	}
 	return ForeignMoveObservation{}

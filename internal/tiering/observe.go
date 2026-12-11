@@ -374,7 +374,7 @@ func (o *SQLObserver) ObserveForeignMovesSince(ctx context.Context, client chcli
 		return ForeignMoveObservation{}, err
 	}
 
-	live, err := o.collectLiveMoveStatements(queryCtx, client.DB, table, instanceID)
+	live, err := o.collectLiveMoveStatements(queryCtx, client.DB, table, instanceID, bootTime)
 	if err != nil {
 		return ForeignMoveObservation{}, err
 	}
@@ -619,9 +619,6 @@ func saturatingDouble(value uint64) uint64 {
 	return value * 2
 }
 
-// collectLiveMoveStatements matches only query_kind='Alter' — the guard's
-// own surveillance SELECTs contain the literal 'MOVE PARTITION' in their
-// WHERE clauses and would otherwise be detected as foreign movers.
 // flushGuardLogs flushes the two log tables the guard reads, scoped (not a
 // full SYSTEM FLUSH LOGS), on every guard run. A small partition's MovePart
 // row is queued before its statement's QueryFinish row, so another run's
@@ -635,7 +632,16 @@ func (o *SQLObserver) flushGuardLogs(ctx context.Context, client chclient.Client
 	return nil
 }
 
-func (o *SQLObserver) collectLiveMoveStatements(ctx context.Context, db *sql.DB, table TableObservation, instanceID string) (ForeignMoveObservation, error) {
+// collectLiveMoveStatements matches only query_kind='Alter' — the guard's
+// own surveillance SELECTs contain the literal 'MOVE PARTITION' in their
+// WHERE clauses and would otherwise be detected as foreign movers.
+//
+// Like the query_log read, it counts only statements that started at or
+// after the boot reference. A statement a previous movoor process started is
+// history even while ClickHouse still runs it: its parts still moving are
+// caught by the system.moves layer as foreign activity, which clears when
+// they drain, where a duplicate-instance verdict would pause for good.
+func (o *SQLObserver) collectLiveMoveStatements(ctx context.Context, db *sql.DB, table TableObservation, instanceID string, bootTime time.Time) (ForeignMoveObservation, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT
 			query_id,
@@ -645,7 +651,8 @@ func (o *SQLObserver) collectLiveMoveStatements(ctx context.Context, db *sql.DB,
 		WHERE query_kind = 'Alter'
 			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
 			AND positionCaseInsensitive(query, ?) > 0
-	`, table.Table)
+			AND now64(6) - toIntervalMicrosecond(toUInt64(elapsed * 1000000)) >= toDateTime64(?, 6)
+	`, table.Table, dateTime64MicrosParam(bootTime))
 	if err != nil {
 		return ForeignMoveObservation{}, fmt.Errorf("read system.processes for foreign moves: %w", err)
 	}
@@ -779,19 +786,27 @@ func classifyMoveStatementRows(rows *sql.Rows, instanceID string) (ForeignMoveOb
 		if err := rows.Scan(&queryID, &logComment, &query); err != nil {
 			return ForeignMoveObservation{}, err
 		}
-		switch classifyMoveStatement(queryID, logComment, instanceID) {
-		case moveStatementOurs:
-			continue
-		case moveStatementDuplicate:
-			return ForeignMoveObservation{DuplicateInstance: true, Message: "another movoor instance issued ALTER MOVE on this node"}, nil
-		case moveStatementForeign:
-			return ForeignMoveObservation{ForeignActivity: true, Message: "foreign ALTER MOVE activity observed on this node"}, nil
+		if observation, found := moveStatementObservation(queryID, logComment, instanceID, "running"); found {
+			return observation, nil
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return ForeignMoveObservation{}, err
 	}
 	return ForeignMoveObservation{}, nil
+}
+
+// moveStatementObservation reports a MOVE statement that is not this
+// instance's, naming it so the pause says which statement caused it.
+func moveStatementObservation(queryID string, logComment string, instanceID string, source string) (ForeignMoveObservation, bool) {
+	switch classifyMoveStatement(queryID, logComment, instanceID) {
+	case moveStatementDuplicate:
+		return ForeignMoveObservation{DuplicateInstance: true, Message: fmt.Sprintf("another movoor instance issued ALTER MOVE on this node (%s statement query_id=%q log_comment=%q)", source, queryID, logComment)}, true
+	case moveStatementForeign:
+		return ForeignMoveObservation{ForeignActivity: true, Message: fmt.Sprintf("foreign ALTER MOVE activity observed on this node (%s statement query_id=%q log_comment=%q)", source, queryID, logComment)}, true
+	case moveStatementOurs:
+	}
+	return ForeignMoveObservation{}, false
 }
 
 type moveStatementClass int
@@ -809,7 +824,10 @@ func classifyMoveStatement(queryID string, logComment string, instanceID string)
 	if !queryIsMovoor && !commentIsMovoor {
 		return moveStatementForeign
 	}
-	if comment == "movoor:"+instanceID || strings.Contains(queryID, instanceID) {
+	// statementContext builds query IDs as movoor-<attempt ID>, and the
+	// attempt ID starts with the instance ID, sanitized: production's
+	// movoor-0.0.10-1 appears as movoor-0_0_10-1.
+	if comment == "movoor:"+instanceID || strings.HasPrefix(queryID, "movoor-"+sanitizeQueryID(instanceID)+"-") {
 		return moveStatementOurs
 	}
 	return moveStatementDuplicate

@@ -107,6 +107,9 @@ func (c *controller) guardForeignMovers(ctx context.Context, client chclient.Cli
 	}
 	c.mu.Unlock()
 	if observation.DuplicateInstance {
+		c.mu.Lock()
+		c.lastDuplicate = time.Now()
+		c.mu.Unlock()
 		c.store.Pause(PauseReasonDuplicateInstance)
 		c.warnRepeatedFailure("foreign_guard:"+key, "duplicate:"+observation.Message, func(attrs []any) {
 			attrs = append(attrs, slog.String("node_id", client.Node.ID), slog.String("database", table.Database), slog.String("table", table.Table), slog.String("message", observation.Message))
@@ -123,27 +126,45 @@ func (c *controller) guardForeignMovers(ctx context.Context, client chclient.Cli
 		return false
 	}
 	c.clearRepeatedFailure("foreign_guard:" + key)
-	status := c.store.Status()
-	if status.PauseReason == PauseReasonForeignMover {
-		c.mu.Lock()
-		if c.foreignClean == nil {
-			c.foreignClean = make(map[string]int)
-		}
-		c.foreignClean[key]++
-		cleanTicks := c.foreignClean[key]
-		c.mu.Unlock()
-		if cleanTicks >= 2 {
-			c.store.Resume()
-		}
-	} else {
-		c.mu.Lock()
-		if c.foreignClean != nil {
-			c.foreignClean[key] = 0
-		}
-		c.mu.Unlock()
-	}
+	c.resumeAfterCleanScan(ctx, key)
 	return true
 }
+
+// resumeAfterCleanScan ends a guard pause after a clean scan of the table:
+// a foreign-mover pause after two clean scans in a row, a duplicate-instance
+// pause once no other instance's statement has been seen for
+// duplicateInstanceHold.
+func (c *controller) resumeAfterCleanScan(ctx context.Context, key string) {
+	status := c.store.Status()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.foreignClean == nil {
+		c.foreignClean = make(map[string]int)
+	}
+	switch status.PauseReason {
+	case PauseReasonForeignMover:
+		c.foreignClean[key]++
+		if c.foreignClean[key] >= 2 {
+			c.store.Resume()
+		}
+	case PauseReasonDuplicateInstance:
+		c.foreignClean[key] = 0
+		if time.Since(c.lastDuplicate) >= duplicateInstanceHold {
+			c.log.InfoContext(ctx, "resuming tiering: no other movoor instance's statements seen", slog.Duration("for", duplicateInstanceHold))
+			c.store.Resume()
+		}
+	case PauseReasonNone, PauseReasonOperator, PauseReasonTrainingWheels:
+		c.foreignClean[key] = 0
+	}
+}
+
+// duplicateInstanceHold is how long the guard must see no other movoor
+// instance's MOVE statements before a duplicate-instance pause clears. A
+// still-running instance issues statements as it moves, and every scan
+// classifies what query_log logged since the previous one, so it pauses
+// tiering again on its next MOVE; a pause from a stray statement, such as
+// one a previous process left behind, no longer needs a restart.
+const duplicateInstanceHold = 15 * time.Minute
 
 // ownLegExemption is how long the guard exempts moves of a partition after
 // movoor's own leg on it ended, or after system.moves last showed its parts
