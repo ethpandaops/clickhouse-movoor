@@ -32,10 +32,12 @@ type SQLObserver struct {
 	evidenceMu sync.Mutex
 	evidence   *partLogEvidenceCache
 
-	// frontierHeads holds each table's per-group heads as last read on each
-	// node, keyed by partition group key: the lower bound of the next read.
+	// frontierHeads holds each watched table's per-group heads as last read
+	// on each node: the lower bound of the next read. The watch set and nodes
+	// are fixed for an observer's lifetime, and a new layout generation
+	// replaces its table's entry, so it holds one entry per node and watch.
 	frontierMu    sync.Mutex
-	frontierHeads map[frontierHeadKey]map[string]int64
+	frontierHeads map[frontierHeadKey]frontierHeadMemory
 }
 
 type TableObservation struct {
@@ -249,7 +251,10 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 	}
 	obs.Partitions = partitions
 	if obs.Settings.Age.Basis == AgeBasisFrontier {
-		heads, headsErr := o.collectFrontierHeads(queryCtx, client.DB, obs.Node.ID, obs.Layout, partitions)
+		heads, unbounded, headsErr := o.collectFrontierHeads(queryCtx, client.DB, obs.Node.ID, obs.Layout, partitions)
+		if unbounded != nil {
+			obs.Conditions = append(obs.Conditions, *unbounded)
+		}
 		if headsErr != nil {
 			obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "frontier_head_query_failed", headsErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
 		} else {
@@ -1060,11 +1065,23 @@ func (o *SQLObserver) collectStoragePolicy(ctx context.Context, db *sql.DB, obs 
 
 // frontierHeadKey names one table's frontier heads as one node last read them.
 type frontierHeadKey struct {
-	node       string
-	database   string
-	table      string
-	generation string
+	node     string
+	database string
+	table    string
 }
+
+// frontierHeadMemory holds heads by partition group key, valid only for the
+// layout generation they were read under.
+type frontierHeadMemory struct {
+	generation string
+	heads      map[string]int64
+}
+
+// frontierHeadBranches caps the bounds one head query carries. Bound values
+// are inlined into the query text, and ClickHouse rejects text over
+// max_query_size (256 KiB by default): a table with ~900 groups would fail
+// every cycle in one query.
+const frontierHeadBranches = 100
 
 type frontierHeadRow struct {
 	partitionID string
@@ -1079,38 +1096,44 @@ type frontierHeadRow struct {
 // group reads only its newest partition, and only rows at or above the head
 // this node read last cycle: a few granules instead of the whole table. A
 // group that read finds nothing (its head went backwards after a drop or a
-// delete) is read again across all its partitions. Partition values the
-// layout cannot parse fall back to reading the whole table.
-func (o *SQLObserver) collectFrontierHeads(ctx context.Context, db *sql.DB, nodeID string, layout TableLayout, partitions []PartitionObservation) (map[string]int64, error) {
+// delete) is read again across all its partitions. A partition value the
+// layout cannot parse falls back to reading the whole table, reported by
+// the returned warning condition.
+func (o *SQLObserver) collectFrontierHeads(ctx context.Context, db *sql.DB, nodeID string, layout TableLayout, partitions []PartitionObservation) (map[string]int64, *Condition, error) {
 	heads := make(map[string]int64)
-	groups, groupOf, parsed := frontierGroups(layout, partitions)
-	if !parsed {
+	groups, groupOf, unparsed, parseErr := frontierGroups(layout, partitions)
+	if parseErr != nil {
+		condition := NewCondition(ConditionSeverityWarning, "frontier_head_unbounded",
+			fmt.Sprintf("frontier heads read the whole table: partition %s does not parse against the layout: %v", unparsed.Partition, parseErr),
+			nodeID, layout.Database, layout.Table, unparsed.Partition, unparsed.PartitionID)
 		rows, err := queryFrontierHeads(ctx, db, layout, nil, nil)
 		if err != nil {
-			return nil, err
+			return nil, &condition, err
 		}
 		mergeFrontierHeads(heads, nil, nil, rows)
-		return heads, nil
+		return heads, &condition, nil
 	}
 
-	key := frontierHeadKey{node: nodeID, database: layout.Database, table: layout.Table, generation: layout.Generation}
-	last := o.lastFrontierHeads(key)
+	key := frontierHeadKey{node: nodeID, database: layout.Database, table: layout.Table}
+	last := o.lastFrontierHeads(key, layout.Generation)
 	found := make(map[string]int64, len(groups))
 	bounds := make([]string, 0, len(groups))
-	var args []any
+	args := make([][]any, 0, len(groups))
 	for _, literal := range slices.Sorted(maps.Keys(groups)) {
 		bound := "_partition_id = ?"
-		args = append(args, groups[literal].newest)
+		boundArgs := []any{groups[literal].newest}
 		if head, ok := last[literal]; ok {
 			bound += " AND " + QuoteIdent(layout.AgeField) + " >= ?"
-			args = append(args, head)
+			boundArgs = append(boundArgs, head)
 		}
 		bounds = append(bounds, bound)
+		args = append(args, boundArgs)
 	}
-	if len(bounds) > 0 {
-		rows, err := queryFrontierHeads(ctx, db, layout, bounds, args)
+	for start := 0; start < len(bounds); start += frontierHeadBranches {
+		end := min(start+frontierHeadBranches, len(bounds))
+		rows, err := queryFrontierHeads(ctx, db, layout, bounds[start:end], slices.Concat(args[start:end]...))
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		mergeFrontierHeads(heads, found, groupOf, rows)
 	}
@@ -1120,16 +1143,16 @@ func (o *SQLObserver) collectFrontierHeads(ctx context.Context, db *sql.DB, node
 			missing = append(missing, groups[literal].partitionIDs...)
 		}
 	}
-	if len(missing) > 0 {
-		bound := "_partition_id IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(missing)), ", ") + ")"
-		rows, err := queryFrontierHeads(ctx, db, layout, []string{bound}, missing)
+	for chunk := range slices.Chunk(missing, frontierHeadBranches) {
+		bound := "_partition_id IN (" + strings.TrimSuffix(strings.Repeat("?, ", len(chunk)), ", ") + ")"
+		rows, err := queryFrontierHeads(ctx, db, layout, []string{bound}, chunk)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		mergeFrontierHeads(heads, found, groupOf, rows)
 	}
-	o.storeFrontierHeads(key, found)
-	return heads, nil
+	o.storeFrontierHeads(key, frontierHeadMemory{generation: layout.Generation, heads: found})
+	return heads, nil, nil
 }
 
 type frontierGroup struct {
@@ -1139,18 +1162,18 @@ type frontierGroup struct {
 }
 
 // frontierGroups groups the partitions holding rows by partition group key,
-// and maps each partition ID to its group. ok is false when a partition value
-// does not parse.
-func frontierGroups(layout TableLayout, partitions []PartitionObservation) (map[string]*frontierGroup, map[string]string, bool) {
+// and maps each partition ID to its group. It stops at the first partition
+// value that does not parse, returning that partition and the parse error.
+func frontierGroups(layout TableLayout, partitions []PartitionObservation) (map[string]*frontierGroup, map[string]string, *PartitionObservation, error) {
 	groups := make(map[string]*frontierGroup)
 	groupOf := make(map[string]string)
-	for _, partition := range partitions {
+	for i, partition := range partitions {
 		if partition.Rows == 0 {
 			continue
 		}
 		parsed, err := layout.ParsePartition(partition.Partition)
 		if err != nil {
-			return nil, nil, false
+			return nil, nil, &partitions[i], err
 		}
 		g, ok := groups[parsed.GroupKey]
 		if !ok {
@@ -1162,7 +1185,7 @@ func frontierGroups(layout TableLayout, partitions []PartitionObservation) (map[
 		g.partitionIDs = append(g.partitionIDs, partition.PartitionID)
 		groupOf[partition.PartitionID] = parsed.GroupKey
 	}
-	return groups, groupOf, true
+	return groups, groupOf, nil, nil
 }
 
 // mergeFrontierHeads keeps the highest head per group key in heads and, when
@@ -1223,19 +1246,25 @@ func queryFrontierHeads(ctx context.Context, db *sql.DB, layout TableLayout, bou
 	return out, rows.Err()
 }
 
-func (o *SQLObserver) lastFrontierHeads(key frontierHeadKey) map[string]int64 {
+// lastFrontierHeads returns the heads this node last read for a table, or
+// nil when it has none for this layout generation.
+func (o *SQLObserver) lastFrontierHeads(key frontierHeadKey, generation string) map[string]int64 {
 	o.frontierMu.Lock()
 	defer o.frontierMu.Unlock()
-	return o.frontierHeads[key]
+	memory := o.frontierHeads[key]
+	if memory.generation != generation {
+		return nil
+	}
+	return memory.heads
 }
 
-func (o *SQLObserver) storeFrontierHeads(key frontierHeadKey, heads map[string]int64) {
+func (o *SQLObserver) storeFrontierHeads(key frontierHeadKey, memory frontierHeadMemory) {
 	o.frontierMu.Lock()
 	defer o.frontierMu.Unlock()
 	if o.frontierHeads == nil {
-		o.frontierHeads = make(map[frontierHeadKey]map[string]int64)
+		o.frontierHeads = make(map[frontierHeadKey]frontierHeadMemory)
 	}
-	o.frontierHeads[key] = heads
+	o.frontierHeads[key] = memory
 }
 
 // observeReplica records a replicated table's health on obs, or a warning

@@ -187,6 +187,15 @@ func TestFrontierHeadsDevClickHouse2S2R(t *testing.T) {
 	require.Equal(t, chainHeads, observeHeads(observer, chains))
 	require.Equal(t, chainHeads, observeHeads(observer, chains))
 
+	// Enough groups that one query carrying every bound would exceed
+	// max_query_size.
+	networks := create("networks", "network_id String", "(network_id, intDiv(block_number, 10000))", "(network_id, block_number)")
+	exec("INSERT INTO movoor_it." + networks.Table + " SELECT concat('net-', leftPad(toString(number % 1000), 4, '0')), number, '' FROM numbers(3000) SETTINGS max_partitions_per_insert_block = 0")
+	networkHeads := unboundedHeads(networks, "toString(`network_id`)")
+	require.Len(t, networkHeads, 1000)
+	require.Equal(t, networkHeads, observeHeads(observer, networks))
+	require.Equal(t, networkHeads, observeHeads(observer, networks))
+
 	ungrouped := create("ungrouped", "network_id String", "intDiv(block_number, 10000)", "block_number")
 	exec("INSERT INTO movoor_it." + ungrouped.Table + " SELECT 'mainnet', number, '' FROM numbers(35000)")
 	require.Equal(t, map[string]int64{"": 34999}, unboundedHeads(ungrouped, "''"))
