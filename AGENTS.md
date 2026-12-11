@@ -83,9 +83,10 @@ make build WEB=1        # build the binary with the real UI embedded
   `ExceptionBeforeStart` even after it moved parts, so that type counts too.
   Keep one row per `query_id`, newest first, before any `LIMIT`.
 - A move still in flight has `MovePart` rows in `system.part_log` before
-  `query_log` has any row for its statement, so the foreign-mover guard skips
-  movoor's own in-flight parts. The guard's unit tests pin each of these
-  rules.
+  `query_log` has any row for its statement, so the foreign-mover guard
+  exempts the partitions of movoor's own in-flight and recently ended legs,
+  and flushes both logs on every run: a skipped flush paused production on
+  movoor's own moves. The guard's unit tests pin each of these rules.
 - `system.part_log` and `system.query_log` sort by `(event_date, event_time)`,
   so a database/table filter prunes nothing. Bound every read by `event_date`
   and `event_time` (`partLogSinceBound`): the minmax indexes on `event_time`

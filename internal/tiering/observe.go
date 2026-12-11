@@ -23,12 +23,6 @@ type Observer interface {
 type SQLObserver struct {
 	QueryTimeout time.Duration
 
-	// flushMu/lastFlush coalesce the guard's SYSTEM FLUSH LOGS per node: at
-	// short tick intervals every watched table's guard would otherwise issue
-	// its own flush against the same node within the same tick.
-	flushMu   sync.Mutex
-	lastFlush map[string]time.Time
-
 	evidenceMu sync.Mutex
 	evidence   *partLogEvidenceCache
 
@@ -70,9 +64,12 @@ type TableObservation struct {
 	Mutations         []MutationObservation
 	Partitions        []PartitionObservation
 	InFlightPartNames []string
-	Heads             map[string]int64
-	ResplitQuiet      map[string]time.Duration
-	Conditions        []Condition
+	// OwnPartitionIDs are the partitions of this node×table that movoor's
+	// own legs are moving or recently moved; the guard exempts their moves.
+	OwnPartitionIDs []string
+	Heads           map[string]int64
+	ResplitQuiet    map[string]time.Duration
+	Conditions      []Condition
 }
 
 type PartitionObservation struct {
@@ -135,6 +132,8 @@ type ForeignMoveObservation struct {
 	DuplicateInstance bool
 	ForeignActivity   bool
 	Message           string
+	// OwnMovesActive lists the own partitions system.moves still moves.
+	OwnMovesActive []string
 }
 
 // safetyObserver enumerates every optional capability the controller and
@@ -155,6 +154,7 @@ type safetyObserver interface {
 	CheckMutationsClear(ctx context.Context, client chclient.Client, table TableObservation) error
 	CheckOptimizeFreeSpace(ctx context.Context, client chclient.Client, table TableObservation, verdict Verdict) error
 	CountInsertsSince(ctx context.Context, client chclient.Client, table TableObservation, partitionID string, since time.Time) (uint64, error)
+	CountPartitionMoves(ctx context.Context, client chclient.Client, table TableObservation, partitionID string) (uint64, error)
 }
 
 var _ safetyObserver = (*SQLObserver)(nil)
@@ -364,7 +364,12 @@ func (o *SQLObserver) ObserveForeignMovesSince(ctx context.Context, client chcli
 	queryCtx, cancel := o.queryContext(ctx)
 	defer cancel()
 
-	readStart := time.Now()
+	// The server's clock bounds the next statement read: query_log stamps
+	// rows with it, and movoor's clock may be skewed.
+	var readStart time.Time
+	if err := client.DB.QueryRowContext(queryCtx, "SELECT now64(6)").Scan(&readStart); err != nil {
+		return ForeignMoveObservation{}, fmt.Errorf("read server clock before foreign-mover guard: %w", err)
+	}
 	if err := o.flushGuardLogs(queryCtx, client); err != nil {
 		return ForeignMoveObservation{}, err
 	}
@@ -383,17 +388,22 @@ func (o *SQLObserver) ObserveForeignMovesSince(ctx context.Context, client chcli
 	if recent := classifyRecentMoveStatements(statements, table.Table, instanceID, since); recent.DuplicateInstance || recent.ForeignActivity {
 		return recent, nil
 	}
-	active, err := o.collectActiveMoveEvents(queryCtx, client.DB, table)
+	own := makeStringSet(table.OwnPartitionIDs)
+	active, err := o.collectActiveMoveEvents(queryCtx, client.DB, table, own)
 	if err != nil {
 		return ForeignMoveObservation{}, err
 	}
 	if active.ForeignActivity {
 		return active, nil
 	}
-	anonymous, err := o.collectAnonymousMovePartEventsSince(queryCtx, client.DB, table, movedPartitions(statements, table.Table), since)
+	for partitionID := range movedPartitions(statements, table.Table, instanceID) {
+		own[partitionID] = struct{}{}
+	}
+	anonymous, err := o.collectAnonymousMovePartEventsSince(queryCtx, client.DB, table, own, since)
 	if err != nil {
 		return ForeignMoveObservation{}, err
 	}
+	anonymous.OwnMovesActive = active.OwnMovesActive
 	return anonymous, nil
 }
 
@@ -468,6 +478,25 @@ func (o *SQLObserver) CountInsertsSince(ctx context.Context, client chclient.Cli
 			AND event_time_microseconds > since
 	`, dateTime64MicrosParam(since), table.Database, table.Table, partitionID).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count fresh inserts for %s.%s partition %s: %w", table.Database, table.Table, partitionID, err)
+	}
+	return count, nil
+}
+
+// CountPartitionMoves returns how many of the partition's parts
+// system.moves is moving now. Moves run async, so an attempt that failed can
+// leave parts moving; a MOVE re-issued while they do fails with
+// PART_IS_TEMPORARILY_LOCKED.
+func (o *SQLObserver) CountPartitionMoves(ctx context.Context, client chclient.Client, table TableObservation, partitionID string) (uint64, error) {
+	queryCtx, cancel := o.queryContext(ctx)
+	defer cancel()
+
+	var count uint64
+	if err := client.DB.QueryRowContext(queryCtx, `
+		SELECT count()
+		FROM system.moves
+		WHERE database = ? AND table = ? AND startsWith(part_name, concat(?, '_'))
+	`, table.Database, table.Table, partitionID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count running moves for %s.%s partition %s: %w", table.Database, table.Table, partitionID, err)
 	}
 	return count, nil
 }
@@ -594,28 +623,15 @@ func saturatingDouble(value uint64) uint64 {
 // own surveillance SELECTs contain the literal 'MOVE PARTITION' in their
 // WHERE clauses and would otherwise be detected as foreign movers.
 // flushGuardLogs flushes the two log tables the guard reads, scoped (not a
-// full SYSTEM FLUSH LOGS) and at most once per node per coalescing window.
-// The guard tolerates sub-second staleness: the event layer auto-resumes on
-// clean ticks.
+// full SYSTEM FLUSH LOGS), on every guard run. A small partition's MovePart
+// row is queued before its statement's QueryFinish row, so another run's
+// flush can land between the two: a run that skipped its own flush after it
+// saw movoor's own move in part_log with no statement in query_log, and
+// paused tiering.
 func (o *SQLObserver) flushGuardLogs(ctx context.Context, client chclient.Client) error {
-	const flushCoalesceWindow = 500 * time.Millisecond
-
-	o.flushMu.Lock()
-	if o.lastFlush == nil {
-		o.lastFlush = make(map[string]time.Time)
-	}
-	if last, ok := o.lastFlush[client.Node.ID]; ok && time.Since(last) < flushCoalesceWindow {
-		o.flushMu.Unlock()
-		return nil
-	}
-	o.flushMu.Unlock()
-
 	if _, err := client.DB.ExecContext(ctx, "SYSTEM FLUSH LOGS query_log, part_log"); err != nil {
 		return fmt.Errorf("flush query logs before foreign-mover guard: %w", err)
 	}
-	o.flushMu.Lock()
-	o.lastFlush[client.Node.ID] = time.Now()
-	o.flushMu.Unlock()
 	return nil
 }
 
@@ -638,8 +654,14 @@ func (o *SQLObserver) collectLiveMoveStatements(ctx context.Context, db *sql.DB,
 	return classifyMoveStatementRows(rows, instanceID)
 }
 
-func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, table TableObservation) (ForeignMoveObservation, error) {
+// collectActiveMoveEvents flags a part in system.moves that movoor is not
+// moving: neither an in-flight leg's part nor a part of one of the table's
+// own partitions. It reports which own partitions are still moving, so a
+// leg that ended while ClickHouse still moves its parts stays exempt until
+// they drain.
+func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, table TableObservation, own map[string]struct{}) (ForeignMoveObservation, error) {
 	allowed := makeStringSet(table.InFlightPartNames)
+	moving := make(map[string]struct{})
 	rows, err := db.QueryContext(ctx, `
 		SELECT part_name, target_disk_name
 		FROM system.moves
@@ -656,6 +678,12 @@ func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, t
 		if scanErr := rows.Scan(&partName, &targetDisk); scanErr != nil {
 			return ForeignMoveObservation{}, scanErr
 		}
+		if partitionID, ok := partNamePartitionID(partName); ok {
+			if _, isOwn := own[partitionID]; isOwn {
+				moving[partitionID] = struct{}{}
+				continue
+			}
+		}
 		if _, ok := allowed[partName]; ok {
 			continue
 		}
@@ -664,7 +692,16 @@ func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, t
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return ForeignMoveObservation{}, rowsErr
 	}
-	return ForeignMoveObservation{}, nil
+	return ForeignMoveObservation{OwnMovesActive: slices.Sorted(maps.Keys(moving))}, nil
+}
+
+// partNamePartitionID returns the partition ID a MergeTree part name starts
+// with: <partition_id>_<min_block>_<max_block>_<level>[_<mutation>].
+// Partition IDs are numbers, dates, hex hashes or '-'-joined numbers, so
+// they hold no '_'.
+func partNamePartitionID(partName string) (string, bool) {
+	partitionID, _, ok := strings.Cut(partName, "_")
+	return partitionID, ok && partitionID != ""
 }
 
 // dateTime64MicrosParam renders a timestamp at full microsecond precision for
@@ -691,9 +728,10 @@ const sinceParamPrefix = `
 const partLogSinceBound = `event_date >= toDate(since) AND event_time >= toDateTime(since)`
 
 // collectAnonymousMovePartEventsSince flags a MovePart event at or after
-// eventSince whose partition no MOVE statement since boot names and whose
-// part movoor is not moving.
-func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, db *sql.DB, table TableObservation, statementPartitions map[string]struct{}, eventSince time.Time) (ForeignMoveObservation, error) {
+// eventSince whose partition is not one of movoor's own (a recent leg's, or
+// one movoor's own MOVE statements name) and whose part movoor is not
+// moving.
+func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, db *sql.DB, table TableObservation, ownPartitions map[string]struct{}, eventSince time.Time) (ForeignMoveObservation, error) {
 	rows, err := db.QueryContext(ctx, sinceParamPrefix+`
 		SELECT partition_id, part_name
 		FROM system.part_log
@@ -719,7 +757,7 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 		if scanErr := rows.Scan(&partitionID, &partName); scanErr != nil {
 			return ForeignMoveObservation{}, scanErr
 		}
-		if _, ok := statementPartitions[partitionID]; ok {
+		if _, ok := ownPartitions[partitionID]; ok {
 			continue
 		}
 		if _, ok := inFlight[partName]; ok {

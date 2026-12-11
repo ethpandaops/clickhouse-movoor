@@ -69,13 +69,16 @@ type controller struct {
 	bootTimes        map[string]time.Time
 	foreignClean     map[string]int
 	foreignGuardSeen map[string]time.Time
-	probeLast        map[string]time.Time
-	stalled          map[string]stalledPartition
-	resplitFlaps     map[string]int
-	sideMergeLast    map[string]time.Time
-	kicks            map[string]chan struct{}
-	failureLogs      map[string]failureLogState
-	observeSlots     map[string]chan struct{}
+	// ownLegs holds, by flight key, until when the guard exempts moves of a
+	// partition movoor's own leg moved.
+	ownLegs       map[string]time.Time
+	probeLast     map[string]time.Time
+	stalled       map[string]stalledPartition
+	resplitFlaps  map[string]int
+	sideMergeLast map[string]time.Time
+	kicks         map[string]chan struct{}
+	failureLogs   map[string]failureLogState
+	observeSlots  map[string]chan struct{}
 }
 
 func New(log *slog.Logger, clients []chclient.Client, cfg ControllerConfig) *controller {

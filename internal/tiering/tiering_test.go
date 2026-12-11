@@ -449,45 +449,65 @@ func TestControllerDispatchBranches(t *testing.T) {
 	cfg.Safety.MaxBytesInFlight = Bytes{Value: 100}
 	cfg.Safety.DiffBreaker.MaxPartitions = 10
 	cfg.Safety.DiffBreaker.MaxTableFraction = 1
+	// What ClickHouse holds now: "split" consolidates and "hot-old" tiers.
+	fresh := frontierObservation(time.Now().UTC())
+	fresh.EffectiveMode = ModeEnforce
 	calls := make(chan Verdict, 2)
-	invalidated := make(chan string, 2)
+	invalidated := make(chan string, 10)
 	c := &controller{
 		log:          slog.New(slog.DiscardHandler),
-		cfg:          ControllerConfig{Tiering: cfg},
+		cfg:          ControllerConfig{Tiering: cfg, Watches: []EffectiveWatch{{Database: "db", Table: "tbl", Settings: &fresh.Settings}}},
 		store:        NewStore(10),
 		inFlight:     make(map[string]InFlightLeg),
-		observer:     invalidatingObserver{invalidated: invalidated},
+		observer:     invalidatingObserver{fakeTableObserver: fakeTableObserver{table: fresh}, invalidated: invalidated},
 		executor:     fakeActuator{calls: calls},
 		instrumenter: noopInstrumenter{},
 	}
-	table := TableObservation{EffectiveMode: ModePlan, Database: "db", Table: "tbl"}
-	c.dispatch(t.Context(), chclient.Client{}, table, []Verdict{{Decision: DecisionTier}})
-	require.Empty(t, calls)
-
-	table.EffectiveMode = ModeEnforce
-	c.store.Pause(PauseReasonOperator)
-	c.dispatch(t.Context(), chclient.Client{}, table, []Verdict{{Decision: DecisionTier}})
-	require.Empty(t, calls)
-	c.store.Resume()
-	c.dispatch(t.Context(), chclient.Client{}, table, []Verdict{{Decision: DecisionKeep}})
-	require.Empty(t, calls)
-
-	c.cfg.Tiering.Safety.DiffBreaker.MaxPartitions = 0
-	c.dispatch(t.Context(), chclient.Client{}, table, []Verdict{{NodeID: "n1", Database: "db", Table: "tbl", PartitionID: "p", Decision: DecisionTier, BytesOnDisk: 1}})
-	require.Empty(t, calls)
-
-	c.cfg.Tiering.Safety.DiffBreaker.MaxPartitions = 10
-	c.dispatch(t.Context(), chclient.Client{}, table, []Verdict{
+	client := chclient.Client{Node: chclient.Node{ID: "n1"}}
+	// A cached observation's verdicts, decided from a stale view.
+	stale := []Verdict{
 		{NodeID: "n1", Database: "db", Table: "tbl", PartitionID: "p1", Decision: DecisionTier, BytesOnDisk: 1},
 		{NodeID: "n1", Database: "db", Table: "tbl", PartitionID: "p2", Decision: DecisionTier, BytesOnDisk: 1},
-	})
-	c.wg.Wait()
-	require.Equal(t, "p1", (<-calls).PartitionID)
+	}
+	table := TableObservation{EffectiveMode: ModePlan, Database: "db", Table: "tbl"}
+	c.dispatch(t.Context(), client, table, stale)
 	require.Empty(t, calls)
-	// The leg changed the node, so the observation that chains the next leg
-	// must not be served from a read taken before it.
+	require.Empty(t, invalidated)
+
+	table.EffectiveMode = ModeEnforce
+	c.dispatch(t.Context(), client, table, []Verdict{{Decision: DecisionKeep}})
+	require.Empty(t, invalidated, "nothing to act on, so nothing is read again")
+
+	c.store.Pause(PauseReasonOperator)
+	c.dispatch(t.Context(), client, table, stale)
+	require.Empty(t, calls)
+	c.store.Resume()
+
+	c.cfg.Tiering.Safety.DiffBreaker.MaxPartitions = 1
+	c.dispatch(t.Context(), client, table, stale[:1])
+	require.Empty(t, calls, "the fresh read holds two actionable partitions")
+
+	// Acting reads the node afresh and dispatches from that read, not from
+	// the cached verdicts.
+	c.cfg.Tiering.Safety.DiffBreaker.MaxPartitions = 10
+	for len(invalidated) > 0 {
+		<-invalidated
+	}
+	c.dispatch(t.Context(), client, table, stale)
+	c.wg.Wait()
+	require.Equal(t, "split", (<-calls).PartitionID)
+	require.Empty(t, calls)
+	// Once before acting, and once when the leg changed the node, so the
+	// observation that chains the next leg is not served from before it.
+	require.Equal(t, "n1", <-invalidated)
 	require.Equal(t, "n1", <-invalidated)
 	require.Empty(t, invalidated)
+
+	// A failed fresh read dispatches nothing.
+	c.observer = fakeTableObserver{err: errors.New("observe failed")}
+	c.dispatch(t.Context(), client, table, stale)
+	c.wg.Wait()
+	require.Empty(t, calls)
 }
 
 type invalidatingObserver struct {

@@ -375,6 +375,8 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	require.NoError(t, err)
 	defer db14.Close()
 	flushObserver := NewSQLObserver(time.Second)
+	// Every guard run flushes, however recently another did.
+	mock14.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock14.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	client := chclient.Client{Node: chclient.Node{ID: "node-a"}, DB: db14}
 	require.NoError(t, flushObserver.flushGuardLogs(t.Context(), client))

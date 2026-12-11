@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"errors"
 	"log/slog"
+	"regexp"
 	"testing"
 	"time"
 
@@ -255,8 +256,15 @@ func movePartRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"partition_id", "part_name"})
 }
 
+// expectGuardClock expects the guard's read of the server clock, which
+// bounds its next statement read.
+func expectGuardClock(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6)")).WillReturnRows(sqlmock.NewRows([]string{"now"}).AddRow(time.Now().UTC()))
+}
+
 // expectGuardPrelude expects the guard's flush and its live statement check.
 func expectGuardPrelude(mock sqlmock.Sqlmock) {
+	expectGuardClock(mock)
 	mock.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows())
 }
@@ -289,6 +297,7 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db.Close()
+	expectGuardClock(mock)
 	mock.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows().AddRow("movoor-other-1", "movoor:other", move))
 	obs, err := NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db}, table, "mine", boot)
@@ -299,6 +308,7 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	db2, mock2, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db2.Close()
+	expectGuardClock(mock2)
 	mock2.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock2.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows().AddRow("", "", move))
 	obs, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db2}, table, "mine", boot)
@@ -311,6 +321,7 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 	db3, mock3, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db3.Close()
+	expectGuardClock(mock3)
 	mock3.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock3.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(liveRows().AddRow("movoor-mine-1", "movoor:mine", move))
 	expectStatementRead(mock3, bootArg, boot, statementRows())
@@ -333,7 +344,11 @@ func TestSQLObserverForeignMoveGuardQueries(t *testing.T) {
 		{name: "duplicate", rows: statementRows().AddRow("movoor-other-1", "movoor:other", move, since.Add(time.Second), since.Add(2*time.Second)), duplicate: true},
 		{name: "foreign", rows: statementRows().AddRow("q1", "", move, since.Add(time.Second), since.Add(2*time.Second)), foreign: true},
 		{name: "other table", rows: statementRows().AddRow("q1", "", "ALTER TABLE db.other MOVE PARTITION ID 'p' TO DISK 's3_cache'", since.Add(time.Second), since.Add(2*time.Second))},
-		{name: "before since", rows: statementRows().AddRow("q1", "", move, since.Add(-time.Second), since.Add(2*time.Second))},
+		// A foreign MOVE that started before the last scan but was logged
+		// after its flush has not been classified yet.
+		{name: "started before since", rows: statementRows().AddRow("q1", "", move, since.Add(-time.Second), since.Add(2*time.Second)), foreign: true},
+		{name: "logged within the overlap", rows: statementRows().AddRow("q1", "", move, since.Add(-2*time.Minute), since.Add(-30*time.Second)), foreign: true},
+		{name: "logged before since less the overlap", rows: statementRows().AddRow("q1", "", move, since.Add(-3*time.Minute), since.Add(-2*time.Minute))},
 	} {
 		dbStatement, mockStatement, mockErr := sqlmock.New()
 		require.NoError(t, mockErr)
@@ -455,11 +470,13 @@ func TestMoveStatementLogReadsIncrementally(t *testing.T) {
 
 	expectStatementRead(mock, dateTime64MicrosParam(boot), boot, statementRows().
 		AddRow("movoor-mine-1", "movoor:mine", slowMove, boot.Add(time.Minute), now.Add(-time.Minute)).
-		AddRow("q-old", "", "ALTER TABLE db.tbl MOVE PARTITION ID 'old' TO DISK 's3_cache'", boot.Add(time.Minute), boot.Add(2*time.Minute)))
+		AddRow("movoor-mine-2", "movoor:mine", "ALTER TABLE db.tbl MOVE PARTITION ID 'old' TO DISK 's3_cache'", boot.Add(time.Minute), boot.Add(2*time.Minute)).
+		AddRow("q-foreign", "", "ALTER TABLE db.tbl MOVE PARTITION ID 'foreign' TO DISK 's3_cache'", boot.Add(time.Minute), boot.Add(2*time.Minute)))
 	statements, err := observer.moveStatements(t.Context(), client, boot, now)
 	require.NoError(t, err)
-	require.Equal(t, map[string]struct{}{"slow": {}, "old": {}}, movedPartitions(statements, "tbl"))
-	require.Empty(t, movedPartitions(statements, "other"))
+	// Only this instance's statements exempt their partitions.
+	require.Equal(t, map[string]struct{}{"slow": {}, "old": {}}, movedPartitions(statements, "tbl", "mine"))
+	require.Empty(t, movedPartitions(statements, "other", "mine"))
 
 	// The next read starts a minute before the previous one did and finds
 	// nothing new; both statements are still held.
@@ -467,14 +484,14 @@ func TestMoveStatementLogReadsIncrementally(t *testing.T) {
 	expectStatementRead(mock, recentBound{want: now.Add(-moveStatementOverlap)}, boot, statementRows())
 	statements, err = observer.moveStatements(t.Context(), client, boot, later)
 	require.NoError(t, err)
-	require.Equal(t, map[string]struct{}{"slow": {}, "old": {}}, movedPartitions(statements, "tbl"))
+	require.Equal(t, map[string]struct{}{"slow": {}, "old": {}}, movedPartitions(statements, "tbl", "mine"))
 
 	// Statements logged longer ago than the retention are dropped.
 	muchLater := boot.Add(2*time.Minute + moveStatementRetention + time.Second)
 	expectStatementRead(mock, recentBound{want: later.Add(-moveStatementOverlap)}, boot, statementRows())
 	statements, err = observer.moveStatements(t.Context(), client, boot, muchLater)
 	require.NoError(t, err)
-	require.Equal(t, map[string]struct{}{"slow": {}}, movedPartitions(statements, "tbl"))
+	require.Equal(t, map[string]struct{}{"slow": {}}, movedPartitions(statements, "tbl", "mine"))
 
 	// A new boot reference starts over from it.
 	reboot := now.Add(-time.Minute)
@@ -513,7 +530,7 @@ func TestSQLObserverMoveGuardHelperErrors(t *testing.T) {
 	require.NoError(t, err)
 	defer dbActiveErr.Close()
 	mockActiveErr.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnError(errors.New("moves unavailable"))
-	_, err = observer.collectActiveMoveEvents(t.Context(), dbActiveErr, table)
+	_, err = observer.collectActiveMoveEvents(t.Context(), dbActiveErr, table, nil)
 	require.ErrorContains(t, err, "moves unavailable")
 	require.NoError(t, mockActiveErr.ExpectationsWereMet())
 
@@ -521,7 +538,7 @@ func TestSQLObserverMoveGuardHelperErrors(t *testing.T) {
 	require.NoError(t, err)
 	defer dbActiveScan.Close()
 	mockActiveScan.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnRows(sqlmock.NewRows([]string{"part_name"}).AddRow("part"))
-	_, err = observer.collectActiveMoveEvents(t.Context(), dbActiveScan, table)
+	_, err = observer.collectActiveMoveEvents(t.Context(), dbActiveScan, table, nil)
 	require.Error(t, err)
 	require.NoError(t, mockActiveScan.ExpectationsWereMet())
 
@@ -529,7 +546,7 @@ func TestSQLObserverMoveGuardHelperErrors(t *testing.T) {
 	require.NoError(t, err)
 	defer dbActiveRows.Close()
 	mockActiveRows.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnRows(moveRows().AddRow("part", "s3_cache").RowError(0, errors.New("row failed")))
-	_, err = observer.collectActiveMoveEvents(t.Context(), dbActiveRows, table)
+	_, err = observer.collectActiveMoveEvents(t.Context(), dbActiveRows, table, nil)
 	require.ErrorContains(t, err, "row failed")
 	require.NoError(t, mockActiveRows.ExpectationsWereMet())
 
@@ -627,6 +644,7 @@ func TestSQLObserverSafetyErrorBranches(t *testing.T) {
 	db3, mock3, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db3.Close()
+	expectGuardClock(mock3)
 	mock3.ExpectExec("SYSTEM FLUSH LOGS").WillReturnError(errors.New("flush failed"))
 	_, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db3}, table, "mine", time.Now())
 	require.ErrorContains(t, err, "flush failed")
@@ -634,6 +652,7 @@ func TestSQLObserverSafetyErrorBranches(t *testing.T) {
 	db4, mock4, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db4.Close()
+	expectGuardClock(mock4)
 	mock4.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock4.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnError(errors.New("processes failed"))
 	_, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db4}, table, "mine", time.Now())
@@ -642,6 +661,7 @@ func TestSQLObserverSafetyErrorBranches(t *testing.T) {
 	db5, mock5, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db5.Close()
+	expectGuardClock(mock5)
 	mock5.ExpectExec("SYSTEM FLUSH LOGS").WillReturnResult(sqlmock.NewResult(0, 0))
 	mock5.ExpectQuery("FROM system.processes").WithArgs("tbl").WillReturnRows(sqlmock.NewRows([]string{"query_id", "log_comment", "query"}))
 	mock5.ExpectQuery("FROM system.query_log").WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg()).WillReturnError(errors.New("query_log failed"))
@@ -862,11 +882,13 @@ func TestControllerSafetyEdgeBranches(t *testing.T) {
 	cfg.Mode = ModeEnforce
 	cfg.Safety.MaxMovesPerCycle = 2
 	cfg.Safety.MaxBytesPerDay = Bytes{Value: 100}
+	guarded := frontierObservation(time.Now().UTC())
+	guarded.EffectiveMode = ModeEnforce
 	c = &controller{
 		log:      slog.New(slog.DiscardHandler),
-		cfg:      ControllerConfig{Tiering: cfg},
+		cfg:      ControllerConfig{Tiering: cfg, Watches: []EffectiveWatch{{Database: "db", Table: "tbl", Settings: &guarded.Settings}}},
 		store:    NewStore(10),
-		observer: fakeSafetyObserver{err: errors.New("guard failed")},
+		observer: fakeSafetyObserver{table: guarded, err: errors.New("guard failed")},
 		inFlight: make(map[string]InFlightLeg),
 		executor: fakeActuator{calls: make(chan Verdict, 1)},
 	}
@@ -985,4 +1007,65 @@ func TestControllerSafetyEdgeBranches(t *testing.T) {
 	breakerCfg := DefaultConfig()
 	breakerCfg.Safety.DiffBreaker.MaxTableFraction = 0.5
 	require.True(t, (&controller{cfg: ControllerConfig{Tiering: breakerCfg}}).breakerTripped(2, 3))
+}
+
+// The guard exempts moves of partitions movoor's own legs moved, without
+// depending on query_log: in part_log and in system.moves, and reports the
+// own partitions still moving.
+func TestForeignMoveGuardExemptsOwnPartitions(t *testing.T) {
+	t.Parallel()
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	boot := time.Now().Add(-time.Hour)
+	table := TableObservation{Database: "db", Table: "tbl", OwnPartitionIDs: []string{"20261022"}}
+	expectGuardPrelude(mock)
+	expectStatementRead(mock, dateTime64MicrosParam(boot), boot, statementRows())
+	mock.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnRows(moveRows().AddRow("20261022_0_0_1", "s3_cache"))
+	mock.ExpectQuery("FROM system.part_log").WithArgs(dateTime64MicrosParam(boot), "db", "tbl").WillReturnRows(movePartRows().AddRow("20261022", "20261022_0_0_1"))
+	obs, err := NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db}, table, "mine", boot)
+	require.NoError(t, err)
+	require.False(t, obs.ForeignActivity, obs.Message)
+	require.Equal(t, []string{"20261022"}, obs.OwnMovesActive)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	// Another partition of the same table is still foreign.
+	db2, mock2, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db2.Close()
+	expectGuardPrelude(mock2)
+	expectStatementRead(mock2, dateTime64MicrosParam(boot), boot, statementRows())
+	mock2.ExpectQuery("FROM system.moves").WithArgs("db", "tbl").WillReturnRows(moveRows().AddRow("20261023_0_0_1", "s3_cache"))
+	obs, err = NewSQLObserver(time.Second).ObserveForeignMoves(t.Context(), chclient.Client{DB: db2}, table, "mine", boot)
+	require.NoError(t, err)
+	require.True(t, obs.ForeignActivity)
+	require.NoError(t, mock2.ExpectationsWereMet())
+}
+
+// A leg's partition stays exempt for ownLegExemption after it ends, and for
+// as long after the guard last saw its parts in system.moves.
+func TestControllerOwnLegExemption(t *testing.T) {
+	t.Parallel()
+
+	c := &controller{store: NewStore(10), inFlight: make(map[string]InFlightLeg)}
+	key := tableLogKey("n1", "db", "tbl")
+	moving := Verdict{NodeID: "n1", Database: "db", Table: "tbl", PartitionID: "moving"}
+	done := Verdict{NodeID: "n1", Database: "db", Table: "tbl", PartitionID: "done"}
+	other := Verdict{NodeID: "n2", Database: "db", Table: "tbl", PartitionID: "elsewhere"}
+	c.inFlight[flightKey(moving)] = InFlightLeg{}
+	c.inFlight[flightKey(done)] = InFlightLeg{}
+	c.inFlight[flightKey(other)] = InFlightLeg{}
+	now := time.Now()
+	require.Equal(t, []string{"done", "moving"}, c.ownPartitionIDs(key, now))
+
+	c.finish(done, HistoryEntry{Outcome: "error"})
+	require.Equal(t, []string{"done", "moving"}, c.ownPartitionIDs(key, now.Add(ownLegExemption-time.Minute)))
+	require.Equal(t, []string{"moving"}, c.ownPartitionIDs(key, now.Add(ownLegExemption+time.Minute)))
+
+	c.finish(done, HistoryEntry{Outcome: "error"})
+	c.mu.Lock()
+	c.exemptOwnLegLocked(flightKey(done), now.Add(ownLegExemption))
+	c.mu.Unlock()
+	require.Equal(t, []string{"done", "moving"}, c.ownPartitionIDs(key, now.Add(2*ownLegExemption-time.Minute)))
 }

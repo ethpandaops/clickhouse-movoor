@@ -14,6 +14,15 @@ func (c *controller) dispatch(ctx context.Context, client chclient.Client, table
 	if table.EffectiveMode != ModeEnforce {
 		return
 	}
+	if len(actionableVerdicts(verdicts)) > 0 {
+		// The observation may come from a node read up to half an interval
+		// old, and another replica's leg can have changed this node since
+		// (an OPTIMIZE there queues MERGE_PARTS here). Acting reads afresh.
+		var ok bool
+		if table, verdicts, ok = c.reobserve(ctx, client, table); !ok || table.EffectiveMode != ModeEnforce {
+			return
+		}
+	}
 	if !c.guardForeignMovers(ctx, client, table) {
 		return
 	}
@@ -47,6 +56,25 @@ func (c *controller) dispatch(ctx context.Context, client chclient.Client, table
 			}
 		})
 	}
+}
+
+// reobserve reads the table afresh from ClickHouse and decides again, as a
+// supervised apply does before it acts.
+func (c *controller) reobserve(ctx context.Context, client chclient.Client, table TableObservation) (TableObservation, []Verdict, bool) {
+	watch, ok := c.watch(table.Database, table.Table)
+	if !ok || watch.Settings == nil {
+		return table, nil, false
+	}
+	c.invalidateObservations(client.Node.ID)
+	obs, err := c.observeTable(ctx, client, watch)
+	if err != nil {
+		if !isContextCanceled(ctx, err) {
+			c.log.WarnContext(ctx, "re-observe before dispatch failed", slog.String("node_id", client.Node.ID), slog.String("database", table.Database), slog.String("table", table.Table), slog.Any("error", err))
+		}
+		return table, nil, false
+	}
+	c.applyAdaptiveResplitQuiet(&obs)
+	return obs, c.overlayStalled(DecideTable(obs, decisionTime(obs)), time.Now().UTC()), true
 }
 
 func (c *controller) tryStart(verdict Verdict) bool {
@@ -138,12 +166,14 @@ func (c *controller) unmarkSupervised(verdict Verdict) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.inFlight, flightKey(verdict))
+	c.exemptOwnLegLocked(flightKey(verdict), time.Now())
 }
 
 func (c *controller) finish(verdict Verdict, entry HistoryEntry) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	delete(c.inFlight, flightKey(verdict))
+	c.exemptOwnLegLocked(flightKey(verdict), time.Now())
 	if c.bytesInFlight >= verdict.BytesOnDisk {
 		c.bytesInFlight -= verdict.BytesOnDisk
 	} else {

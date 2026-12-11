@@ -4,6 +4,9 @@ import (
 	"context"
 	"hash/fnv"
 	"log/slog"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ethpandaops/clickhouse-movoor/internal/chclient"
@@ -68,6 +71,7 @@ func (c *controller) guardForeignMovers(ctx context.Context, client chclient.Cli
 	}
 	table.InFlightPartNames = c.inFlightPartNames(table)
 	key := tableLogKey(client.Node.ID, table.Database, table.Table)
+	table.OwnPartitionIDs = c.ownPartitionIDs(key, time.Now())
 	c.mu.Lock()
 	bootTime := c.bootTimes[client.Node.ID]
 	since := c.foreignGuardSeen[key]
@@ -97,6 +101,11 @@ func (c *controller) guardForeignMovers(ctx context.Context, client chclient.Cli
 		return false
 	}
 	c.markForeignGuardScanned(key, scanStartedAt)
+	c.mu.Lock()
+	for _, partitionID := range observation.OwnMovesActive {
+		c.exemptOwnLegLocked(key+"/"+partitionID, time.Now())
+	}
+	c.mu.Unlock()
 	if observation.DuplicateInstance {
 		c.store.Pause(PauseReasonDuplicateInstance)
 		c.warnRepeatedFailure("foreign_guard:"+key, "duplicate:"+observation.Message, func(attrs []any) {
@@ -134,6 +143,48 @@ func (c *controller) guardForeignMovers(ctx context.Context, client chclient.Cli
 		c.mu.Unlock()
 	}
 	return true
+}
+
+// ownLegExemption is how long the guard exempts moves of a partition after
+// movoor's own leg on it ended, or after system.moves last showed its parts
+// moving. The guard otherwise attributes movoor's moves through query_log,
+// which can lag part_log or lose a batch whose flush failed.
+const ownLegExemption = 10 * time.Minute
+
+// exemptOwnLegLocked exempts the flight key's partition for ownLegExemption
+// from now. Caller holds c.mu.
+func (c *controller) exemptOwnLegLocked(key string, now time.Time) {
+	if c.ownLegs == nil {
+		c.ownLegs = make(map[string]time.Time)
+	}
+	if until := now.Add(ownLegExemption); until.After(c.ownLegs[key]) {
+		c.ownLegs[key] = until
+	}
+}
+
+// ownPartitionIDs returns the partitions of one node×table (tableKey from
+// tableLogKey) that movoor's legs are moving or recently moved, dropping
+// expired exemptions.
+func (c *controller) ownPartitionIDs(tableKey string, now time.Time) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	prefix := tableKey + "/"
+	ids := make(map[string]struct{})
+	for key := range c.inFlight {
+		if partitionID, ok := strings.CutPrefix(key, prefix); ok {
+			ids[partitionID] = struct{}{}
+		}
+	}
+	for key, until := range c.ownLegs {
+		if now.After(until) {
+			delete(c.ownLegs, key)
+			continue
+		}
+		if partitionID, ok := strings.CutPrefix(key, prefix); ok {
+			ids[partitionID] = struct{}{}
+		}
+	}
+	return slices.Sorted(maps.Keys(ids))
 }
 
 func (c *controller) markForeignGuardScanned(key string, scanStartedAt time.Time) {

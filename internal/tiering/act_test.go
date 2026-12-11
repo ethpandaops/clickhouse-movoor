@@ -442,3 +442,47 @@ func partitionIDOrder(verdicts []Verdict) []string {
 	}
 	return out
 }
+
+type fakeDrainObserver struct {
+	fakeMoveObserver
+	moving []uint64
+	polls  *int
+}
+
+func (f fakeDrainObserver) CountPartitionMoves(context.Context, chclient.Client, TableObservation, string) (uint64, error) {
+	*f.polls++
+	if *f.polls <= len(f.moving) {
+		return f.moving[*f.polls-1], nil
+	}
+	return f.moving[len(f.moving)-1], nil
+}
+
+// Moves run async, so a retry can find the previous attempt's parts still
+// moving; re-issuing MOVE then fails with PART_IS_TEMPORARILY_LOCKED. A retry
+// waits for system.moves to drain first, and never re-issues while it has
+// not (client.DB is nil, so reaching the ALTER would panic).
+func TestMoveRetryWaitsForPreviousAttemptToDrain(t *testing.T) {
+	t.Parallel()
+
+	table := executorTable(true)
+	table.Settings.OptimizeStallAfter = Duration{Duration: 50 * time.Millisecond}
+	verdict := executorVerdict(DecisionTier, 1, 1)
+	onCold := func(disk string) bool { return disk == "s3_cache" }
+
+	polls := 0
+	draining := &Executor{PollInterval: time.Millisecond, Observer: fakeDrainObserver{fakeMoveObserver: fakeMoveObserver{fakeRefreshObserver: &fakeRefreshObserver{}}, moving: []uint64{2, 1, 0}, polls: &polls}}
+	require.NoError(t, draining.waitForMovesDrained(t.Context(), chclient.Client{}, table, verdict.PartitionID, time.Second))
+	require.Equal(t, 3, polls)
+
+	stuckPolls := 0
+	stuck := &Executor{PollInterval: time.Millisecond, Observer: fakeDrainObserver{fakeMoveObserver: fakeMoveObserver{fakeRefreshObserver: &fakeRefreshObserver{}}, moving: []uint64{1}, polls: &stuckPolls}}
+	err := stuck.moveAttempt(t.Context(), chclient.Client{}, table, verdict, "attempt", "TO DISK 's3_cache'", onCold, 1)
+	require.ErrorContains(t, err, "still moving 1 parts")
+
+	// The first attempt does not wait.
+	firstPolls := 0
+	first := &Executor{PollInterval: time.Millisecond, Observer: fakeDrainObserver{fakeMoveObserver: fakeMoveObserver{fakeRefreshObserver: &fakeRefreshObserver{err: errors.New("baseline read")}}, moving: []uint64{1}, polls: &firstPolls}}
+	err = first.moveAttempt(t.Context(), chclient.Client{}, table, verdict, "attempt", "TO DISK 's3_cache'", onCold, 0)
+	require.ErrorContains(t, err, "baseline read")
+	require.Zero(t, firstPolls)
+}

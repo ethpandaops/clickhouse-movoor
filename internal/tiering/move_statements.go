@@ -79,7 +79,8 @@ const moveStatementsQuery = `
 // moveStatements returns the MOVE statements this node's query_log holds
 // that started at or after boot and were logged within the retention,
 // newest first. readStart is when the caller began, before its log flush:
-// the next read starts from it, less the overlap.
+// the next read starts from it, less the overlap. It is the server's
+// clock, which stamps query_log's rows.
 func (o *SQLObserver) moveStatements(ctx context.Context, client chclient.Client, boot time.Time, readStart time.Time) ([]moveStatement, error) {
 	o.statementsMu.Lock()
 	if o.statementLogs == nil {
@@ -166,16 +167,18 @@ func (s moveStatement) names(table string) bool {
 }
 
 // classifyRecentMoveStatements looks for MOVE statements on the table that
-// started at or after since, newest first. Statements that started before
-// the boot reference are history, not live overlap: a predecessor's
-// finished moves (or the fixture's own seeding) must never wedge the
-// controller into a permanent pause. A predecessor's still-running moves
-// are caught by the event layer (system.moves) instead, which drains
-// naturally.
+// query_log logged since the table's last scan, less the overlap, newest
+// first. Logging time, not start time, decides: a foreign MOVE that started
+// just before a scan and was logged after it must still be seen. Statements
+// that started before the boot reference are history, not live overlap
+// (moveStatements never returns them): a predecessor's finished moves (or
+// the fixture's own seeding) must never wedge the controller into a
+// permanent pause. A predecessor's still-running moves are caught by the
+// event layer (system.moves) instead, which drains naturally.
 func classifyRecentMoveStatements(statements []moveStatement, table string, instanceID string, since time.Time) ForeignMoveObservation {
-	since = since.Truncate(time.Microsecond)
+	loggedSince := since.Add(-moveStatementOverlap).Truncate(time.Second)
 	for _, statement := range statements {
-		if statement.start.Before(since) || !statement.names(table) {
+		if statement.logged.Before(loggedSince) || !statement.names(table) {
 			continue
 		}
 		switch classifyMoveStatement(statement.queryID, statement.logComment, instanceID) {
@@ -190,14 +193,15 @@ func classifyRecentMoveStatements(statements []moveStatement, table string, inst
 	return ForeignMoveObservation{}
 }
 
-// movedPartitions returns the partition IDs MOVE statements on the table
-// named. Each statement is held from its start, at or after boot, until
-// the retention after it was logged, so a move that ran for hours still
-// exempts the MovePart events it emitted after the guard's last scan.
-func movedPartitions(statements []moveStatement, table string) map[string]struct{} {
+// movedPartitions returns the partition IDs this instance's own MOVE
+// statements on the table named. Each statement is held from its start, at
+// or after boot, until the retention after it was logged, so a move that
+// ran for hours still exempts the MovePart events it emitted after the
+// guard's last scan. Another mover's statements exempt nothing.
+func movedPartitions(statements []moveStatement, table string, instanceID string) map[string]struct{} {
 	out := make(map[string]struct{})
 	for _, statement := range statements {
-		if !statement.names(table) {
+		if !statement.names(table) || classifyMoveStatement(statement.queryID, statement.logComment, instanceID) != moveStatementOurs {
 			continue
 		}
 		if partitionID, ok := extractMovePartitionID(statement.query); ok {
