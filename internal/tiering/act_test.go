@@ -395,7 +395,11 @@ func TestExecutorAbortsOnFreshInserts(t *testing.T) {
 	// were invisible to the decision, so the re-check starts at the read.
 	table.PartLogReadAt = table.ObservedAt.Add(-time.Minute)
 	require.NoError(t, clean.guardFreshInserts(t.Context(), chclient.Client{}, table, "pid"))
-	require.Equal(t, table.PartLogReadAt, since)
+	require.Equal(t, table.PartLogReadAt.Add(-partLogFlushMargin), since)
+	// An insert older than quietFor could not have held the partition.
+	table.Settings.QuietFor = Duration{Duration: 5 * time.Second}
+	require.NoError(t, clean.guardFreshInserts(t.Context(), chclient.Client{}, table, "pid"))
+	require.Equal(t, table.PartLogReadAt.Add(-5*time.Second), since)
 
 	erring := NewExecutor(slog.New(slog.DiscardHandler), nil, fakeInsertObserver{fakeRefreshObserver: &fakeRefreshObserver{}, insertErr: errors.New("part_log failed")}, "instance")
 	require.ErrorContains(t, erring.optimize(t.Context(), chclient.Client{}, table, executorVerdict(DecisionOptimize, 2, 100), "attempt"), "part_log failed")

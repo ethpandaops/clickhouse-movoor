@@ -19,14 +19,23 @@ import (
 const (
 	// partLogEvidenceOverlap re-reads this much part_log before the previous
 	// read on every incremental refresh. part_log rows become visible only
-	// when ClickHouse flushes the log (7.5s by default), so an event stamped
-	// just before a read can land after it. Every evidence aggregate is a max
-	// or a min, so reading an event twice changes nothing.
-	partLogEvidenceOverlap = 10 * time.Minute
+	// when ClickHouse flushes the log (7.5s by default), and a flush that
+	// fails, for example on memory pressure or a full log disk, is retried
+	// later with the rows' original event_time. Every evidence aggregate is a
+	// max or a min, so reading an event twice changes nothing; on 26.3 two
+	// hours of part_log for 160 tables reads about 1 MiB.
+	partLogEvidenceOverlap = 2 * time.Hour
 	// partLogEvidenceResync rebuilds a node's evidence from the full lookback
-	// window this often, healing anything a flush slower than the overlap hid
-	// and forgetting partitions and tables that no longer exist.
-	partLogEvidenceResync = 6 * time.Hour
+	// window this often, so a row flushed later than the overlap is served
+	// within this long of landing, and partitions and tables that no longer
+	// exist are forgotten. A full read costs about one old per-table scan.
+	partLogEvidenceResync = time.Hour
+	// partLogEvidenceResyncRetry delays the next attempt after a failed
+	// resync, which falls back to an incremental read meanwhile.
+	partLogEvidenceResyncRetry = 30 * time.Minute
+	// partLogFlushMargin covers inserts stamped before an evidence read but
+	// not yet flushed to part_log when it ran.
+	partLogFlushMargin = 30 * time.Second
 )
 
 // partLogEvidenceCache shares system.part_log evidence across every watched
@@ -65,7 +74,7 @@ type nodePartLogEvidence struct {
 	attemptGen uint64
 	attemptAt  time.Time
 	err        error
-	fullAt     time.Time
+	nextFull   time.Time
 	// readAt and today are the server's clock and date when the last
 	// successful read started.
 	readAt     time.Time
@@ -154,7 +163,7 @@ func (c *partLogEvidenceCache) tableEvidence(ctx context.Context, o *SQLObserver
 
 	now := time.Now()
 	stale := node.attemptAt.IsZero() || now.Sub(node.attemptAt) >= c.freshFor || node.attemptGen != gen ||
-		(node.err == nil && now.Sub(node.fullAt) >= partLogEvidenceResync)
+		(node.err == nil && !now.Before(node.nextFull))
 	if stale {
 		err := node.refresh(ctx, o, client, tables, gen, now)
 		if err != nil && ctx.Err() != nil {
@@ -175,13 +184,14 @@ func (c *partLogEvidenceCache) tableEvidence(ctx context.Context, o *SQLObserver
 // refresh runs the node's shared read in its own span: it serves every table
 // on the node, so its cost and failures belong to none of their observations.
 func (n *nodePartLogEvidence) refresh(ctx context.Context, o *SQLObserver, client chclient.Client, tables map[tableKey]int, gen uint64, now time.Time) (err error) {
-	full := n.partitions == nil || n.gen != gen || now.Sub(n.fullAt) >= partLogEvidenceResync
+	resync := n.partitions != nil && n.gen == gen && !now.Before(n.nextFull)
+	full := n.partitions == nil || n.gen != gen || resync
 	ctx, span := tracer().Start(ctx, "tiering.part_log_evidence", trace.WithAttributes(
 		attribute.String("node", client.Node.ID),
-		attribute.Bool("tiering.full_read", full),
 		attribute.Int("tiering.tables", len(tables)),
 	))
 	defer func() {
+		span.SetAttributes(attribute.Bool("tiering.full_read", full))
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, err.Error())
@@ -204,6 +214,18 @@ func (n *nodePartLogEvidence) refresh(ctx context.Context, o *SQLObserver, clien
 	}
 	query, args := partLogEvidenceQuery(tables, full, today.AddDate(0, 0, -maxDays), n.today, n.readAt.Add(-partLogEvidenceOverlap))
 	rows, err := readPartLogEvidenceRows(queryCtx, db, query, args)
+	if err != nil && resync && ctx.Err() == nil {
+		// The held evidence is still valid: a resync that overran (a busy
+		// node, the whole window) must not black out every table, so serve
+		// an incremental read and retry the resync later.
+		span.RecordError(err)
+		n.nextFull = now.Add(partLogEvidenceResyncRetry)
+		full = false
+		fallbackCtx, cancelFallback := o.queryContext(ctx)
+		defer cancelFallback()
+		query, args = partLogEvidenceQuery(tables, false, time.Time{}, n.today, n.readAt.Add(-partLogEvidenceOverlap))
+		rows, err = readPartLogEvidenceRows(fallbackCtx, db, query, args)
+	}
 	if err != nil {
 		return err
 	}
@@ -212,7 +234,7 @@ func (n *nodePartLogEvidence) refresh(ctx context.Context, o *SQLObserver, clien
 	if full {
 		n.partitions = make(map[tableKey]map[string]partitionEvidence)
 		n.dayMin = make(map[tableKey]map[time.Time]time.Time)
-		n.fullAt = now
+		n.nextFull = now.Add(partLogEvidenceResync)
 		n.gen = gen
 	}
 	for _, row := range rows {

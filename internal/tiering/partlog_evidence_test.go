@@ -171,7 +171,7 @@ func TestPartLogEvidenceCacheMatchesPerTableWindows(t *testing.T) {
 	// A periodic full read replaces the state, dropping partitions that no
 	// longer have events.
 	cache.freshFor = time.Hour
-	cache.nodes["n1"].fullAt = time.Now().Add(-partLogEvidenceResync)
+	cache.nodes["n1"].nextFull = time.Now()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(later.Add(2*time.Minute), today))
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE event_date >= toDate(?)\n")).
 		WithArgs("2026-10-12", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
@@ -184,9 +184,25 @@ func TestPartLogEvidenceCacheMatchesPerTableWindows(t *testing.T) {
 	require.Empty(t, short.partitions)
 	require.Nil(t, short.minEvent)
 
+	// A resync that fails keeps the held evidence and serves an incremental
+	// read instead of failing every table on the node.
+	cache.nodes["n1"].nextFull = time.Now()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(later.Add(150*time.Second), today))
+	mock.ExpectQuery(regexp.QuoteMeta("WHERE event_date >= toDate(?)\n")).WillReturnError(errors.New("timeout exceeded"))
+	mock.ExpectQuery(regexp.QuoteMeta("AND event_time >= toDateTime(?)")).
+		WithArgs("2026-12-10", later.Add(2*time.Minute-partLogEvidenceOverlap).Unix(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(evidenceRows().AddRow("db", "long", "p3", today, day(0, 12), day(0, 12), day(0, 12)))
+	long, err = cache.tableEvidence(t.Context(), observer, client, "db", "long", 60)
+	require.NoError(t, err)
+	require.Equal(t, map[string]partLogEvidence{
+		"p2": {LatestNewPart: new(day(-1, 5)), LatestAny: new(day(-1, 5))},
+		"p3": {LatestNewPart: new(day(0, 12)), LatestAny: new(day(0, 12))},
+	}, long.partitions)
+	require.True(t, cache.nodes["n1"].nextFull.After(time.Now()), "the failed resync is retried later")
+
 	// A table the cache has not read yet has no history to increment from,
 	// so its first request is a full read even while the node is fresh.
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(later.Add(3*time.Minute), today))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(later.Add(4*time.Minute), today))
 	mock.ExpectQuery(regexp.QuoteMeta("WHERE event_date >= toDate(?)\n")).
 		WithArgs("2026-10-12", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
 		WillReturnRows(evidenceRows().AddRow("db", "added", "p1", day(-40, 0), day(-40, 2), day(-40, 2), day(-40, 2)))
