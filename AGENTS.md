@@ -86,6 +86,11 @@ make build WEB=1        # build the binary with the real UI embedded
   `query_log` has any row for its statement, so the foreign-mover guard skips
   movoor's own in-flight parts. The guard's unit tests pin each of these
   rules.
+- `system.part_log` and `system.query_log` sort by `(event_date, event_time)`,
+  so a database/table filter prunes nothing. Bound every read by `event_time`
+  or `event_date`, and read part_log evidence through the per-node shared
+  read in `partlog_evidence.go`, never once per watch: a per-watch scan of
+  the lookback window cost production hundreds of core-hours per hour.
 - Compare `*_microseconds` columns through `toDateTime64(?, 6)` with
   `dateTime64MicrosParam`; a source-scan test enforces it.
 - Movoor's own statements carry a `movoor-` query ID and a

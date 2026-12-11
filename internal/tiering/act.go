@@ -292,7 +292,13 @@ func (e *Executor) guardFreshInserts(ctx context.Context, client chclient.Client
 	if !ok || table.ObservedAt.IsZero() {
 		return nil
 	}
-	count, err := checker.CountInsertsSince(ctx, client, table, partitionID, table.ObservedAt)
+	// Shared part_log evidence can be older than the observation; inserts
+	// after that read are what the decision could not see.
+	since := table.ObservedAt
+	if !table.PartLogReadAt.IsZero() && table.PartLogReadAt.Before(since) {
+		since = table.PartLogReadAt
+	}
+	count, err := checker.CountInsertsSince(ctx, client, table, partitionID, since)
 	if err != nil {
 		return err
 	}

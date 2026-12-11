@@ -364,17 +364,17 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	db10, mock10, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db10.Close()
-	mock10.ExpectQuery("FROM system.part_log").WillReturnRows(sqlmock.NewRows([]string{"partition_id", "latest_new_part", "latest_any", "min_event_time"}).
-		AddRow("pid", now, now, now).RowError(0, errors.New("partlog row")))
-	_, _, err = observer.collectPartLogEvidence(t.Context(), db10, "db", "tbl", 92)
+	mock10.ExpectQuery("FROM system.part_log").WillReturnRows(sqlmock.NewRows([]string{"database", "table", "partition_id", "event_date", "latest_new_part", "latest_any", "min_event_time"}).
+		AddRow("db", "tbl", "pid", now, now, now, now).RowError(0, errors.New("partlog row")))
+	_, err = readPartLogEvidenceRows(t.Context(), db10, "SELECT 1 FROM system.part_log", nil)
 	require.Error(t, err)
 
 	db10scan, mock10scan, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db10scan.Close()
-	mock10scan.ExpectQuery("FROM system.part_log").WillReturnRows(sqlmock.NewRows([]string{"partition_id", "latest_new_part", "latest_any", "min_event_time"}).
-		AddRow("pid", "bad", now, now))
-	_, _, err = observer.collectPartLogEvidence(t.Context(), db10scan, "db", "tbl", 92)
+	mock10scan.ExpectQuery("FROM system.part_log").WillReturnRows(sqlmock.NewRows([]string{"database", "table", "partition_id", "event_date", "latest_new_part", "latest_any", "min_event_time"}).
+		AddRow("db", "tbl", "pid", "bad", now, now, now))
+	_, err = readPartLogEvidenceRows(t.Context(), db10scan, "SELECT 1 FROM system.part_log", nil)
 	require.Error(t, err)
 
 	db11, mock11, err := sqlmock.New()
