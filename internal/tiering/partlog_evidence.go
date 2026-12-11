@@ -54,10 +54,14 @@ type nodePartLogEvidence struct {
 	// their context.
 	lock chan struct{}
 
-	gen       uint64
-	attemptAt time.Time
-	err       error
-	fullAt    time.Time
+	// gen is the tracked-table generation of the last full read; attemptGen
+	// that of the last attempt, so a failing node is not retried by every
+	// table before its first successful read.
+	gen        uint64
+	attemptGen uint64
+	attemptAt  time.Time
+	err        error
+	fullAt     time.Time
 	// readAt and today are the server's clock and date when the last
 	// successful read started.
 	readAt     time.Time
@@ -145,11 +149,18 @@ func (c *partLogEvidenceCache) tableEvidence(ctx context.Context, o *SQLObserver
 	c.mu.Unlock()
 
 	now := time.Now()
-	stale := node.attemptAt.IsZero() || now.Sub(node.attemptAt) >= c.freshFor || node.gen != gen ||
+	stale := node.attemptAt.IsZero() || now.Sub(node.attemptAt) >= c.freshFor || node.attemptGen != gen ||
 		(node.err == nil && now.Sub(node.fullAt) >= partLogEvidenceResync)
 	if stale {
+		err := node.refresh(ctx, o, client.DB, tables, gen, now)
+		if err != nil && ctx.Err() != nil {
+			// The caller gave up, which says nothing about the node: an API
+			// request's cancellation must not fail every reconciler on it.
+			return tablePartLogEvidence{}, err
+		}
 		node.attemptAt = now
-		node.err = node.refresh(ctx, o, client.DB, tables, gen, now)
+		node.attemptGen = gen
+		node.err = err
 	}
 	if node.err != nil {
 		return tablePartLogEvidence{}, node.err

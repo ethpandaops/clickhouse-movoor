@@ -1,6 +1,7 @@
 package tiering
 
 import (
+	"context"
 	"errors"
 	"regexp"
 	"testing"
@@ -53,6 +54,42 @@ func TestObserveTableSharesOnePartLogReadAcrossWatches(t *testing.T) {
 		require.Equal(t, inserted, *obs.PartLogMinTime, watch.Table)
 		require.Equal(t, now, obs.PartLogReadAt)
 	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+// A read abandoned by its caller, such as a cancelled API request, must not
+// fail the node's other tables until the next refresh; a read that failed on
+// its own must, even before the node's first successful read, so a slow node
+// is not rescanned by every table.
+func TestPartLogEvidenceCacheFailureScope(t *testing.T) {
+	t.Parallel()
+
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	client := chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db}
+	cache := newPartLogEvidenceCache(nil, time.Hour)
+	cache.track(tableKey{database: "db", table: "tbl"}, 10)
+	cache.track(tableKey{database: "db", table: "other"}, 10)
+	now := time.Now().UTC()
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillDelayFor(time.Second).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(now, civilDate(now)))
+	abandoned, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err = cache.tableEvidence(abandoned, NewSQLObserver(time.Second), client, "db", "tbl", 10)
+	require.Error(t, err)
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnError(errors.New("node down"))
+	_, err = cache.tableEvidence(t.Context(), NewSQLObserver(time.Second), client, "db", "tbl", 10)
+	require.ErrorContains(t, err, "node down")
+	_, err = cache.tableEvidence(t.Context(), NewSQLObserver(time.Second), client, "db", "other", 10)
+	require.ErrorContains(t, err, "node down")
+
+	cache.freshFor = 0
+	expectEvidence(mock, now, now.Add(-time.Hour), now.Add(-2*time.Hour))
+	evidence, err := cache.tableEvidence(t.Context(), NewSQLObserver(time.Second), client, "db", "tbl", 10)
+	require.NoError(t, err)
+	require.Contains(t, evidence.partitions, "pid")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
