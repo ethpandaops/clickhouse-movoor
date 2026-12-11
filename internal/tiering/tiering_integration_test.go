@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ClickHouse/clickhouse-go/v2"
 	"github.com/stretchr/testify/require"
 
 	"github.com/ethpandaops/clickhouse-movoor/internal/chclient"
@@ -203,12 +204,12 @@ func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
 				return obs
 			}
 
-			// The guard flushes query_log and part_log at most once per 500ms
-			// per observer, so each check uses a fresh one to see the move
-			// it follows.
+			// One guard observer reads query_log incrementally across the
+			// checks, as the controller's does, and flushes on every run.
+			guardObserver := tiering.NewSQLObserver(10 * time.Second)
 			checkGuard := func(obs tiering.TableObservation, since time.Time) tiering.ForeignMoveObservation {
 				t.Helper()
-				guard, guardErr := tiering.NewSQLObserver(10*time.Second).ObserveForeignMovesSince(ctx, client, obs, "it-mine", boot, since)
+				guard, guardErr := guardObserver.ObserveForeignMovesSince(ctx, client, obs, "it-mine", boot, since)
 				require.NoError(t, guardErr)
 				return guard
 			}
@@ -216,6 +217,33 @@ func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
 			obs := move("it-mine")
 			guard := checkGuard(obs, boot)
 			require.False(t, guard.DuplicateInstance, guard.Message)
+			require.False(t, guard.ForeignActivity, guard.Message)
+
+			// The async move's MovePart events land after its statement
+			// started. A scan between the two still attributes them to it,
+			// as it must for a move that runs for hours.
+			var moveStart time.Time
+			require.NoError(t, client.DB.QueryRowContext(ctx, `
+				SELECT max(query_start_time_microseconds)
+				FROM system.query_log
+				WHERE event_date >= today() - 1
+					AND query_kind = 'Alter'
+					AND startsWith(query_id, 'movoor-')
+					AND position(query, ?) > 0
+			`, table).Scan(&moveStart))
+			afterStart := moveStart.Add(time.Microsecond)
+			var laterMoveParts uint64
+			require.NoError(t, client.DB.QueryRowContext(ctx, `
+				SELECT count()
+				FROM system.part_log
+				WHERE event_date >= today() - 1
+					AND database = 'movoor_it'
+					AND table = ?
+					AND event_type = 'MovePart'
+					AND event_time_microseconds >= toDateTime64(?, 6)
+			`, table, afterStart.UTC().Format("2006-01-02 15:04:05.000000")).Scan(&laterMoveParts))
+			require.Positive(t, laterMoveParts)
+			guard = checkGuard(obs, afterStart)
 			require.False(t, guard.ForeignActivity, guard.Message)
 
 			var queryStarts, queryFinishes uint64
@@ -269,4 +297,83 @@ func waitForParts(ctx context.Context, client chclient.Client, database string, 
 		time.Sleep(100 * time.Millisecond)
 	}
 	return fmt.Errorf("timed out waiting for %d active partitions in %s.%s", wantPartitions, database, table)
+}
+
+// TestForeignMoveGuardFlushesEveryRunDevClickHouse2S2R reproduces a false
+// foreign-mover pause seen in production. A small partition's MovePart row
+// is queued before its statement's QueryFinish row, so a log flush can land
+// between the two: part_log then shows the move while query_log does not
+// yet show the statement. A guard run that skipped its own flush, because
+// another guard on the node had just flushed, read exactly that state and
+// paused on movoor's own move.
+func TestForeignMoveGuardFlushesEveryRunDevClickHouse2S2R(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
+		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 with dev/clickhouse-2s2r running")
+	}
+
+	pool, err := chclient.NewPool(chclient.Config{
+		DialTimeout:  5 * time.Second,
+		QueryTimeout: 30 * time.Second,
+		Nodes: []chclient.NodeConfig{{
+			Name:    "clickhouse-shard1-replica1",
+			Shard:   "shard1",
+			Replica: "replica1",
+			DSN:     "clickhouse://movoor_query_finish@127.0.0.1:9000/default",
+		}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, pool.Close())
+	})
+	client := pool.Clients()[0]
+	ctx := context.Background()
+	moved := fmt.Sprintf("tiering_flush_%d", time.Now().UnixNano())
+	other := moved + "_other"
+
+	_, err = client.DB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS movoor_it")
+	require.NoError(t, err)
+	for _, table := range []string{moved, other} {
+		t.Cleanup(func() {
+			_, _ = client.DB.ExecContext(context.Background(), "DROP TABLE IF EXISTS movoor_it."+table)
+		})
+		_, err = client.DB.ExecContext(ctx, `
+			CREATE TABLE movoor_it.`+table+` (block_number UInt64)
+			ENGINE = MergeTree
+			PARTITION BY intDiv(block_number, 100)
+			ORDER BY block_number
+			SETTINGS storage_policy = 'movoor_tiered'
+		`)
+		require.NoError(t, err)
+	}
+	//nolint:gosec // Integration test table names are generated locally.
+	_, err = client.DB.ExecContext(ctx, "INSERT INTO movoor_it."+moved+" SELECT number FROM numbers(10)")
+	require.NoError(t, err)
+
+	boot := time.Now()
+	observer := tiering.NewSQLObserver(10 * time.Second)
+	guard := func(table string, since time.Time) tiering.ForeignMoveObservation {
+		t.Helper()
+		obs, guardErr := observer.ObserveForeignMovesSince(ctx, client, tiering.TableObservation{Node: client.Node, Database: "movoor_it", Table: table}, "it-mine", boot, since)
+		require.NoError(t, guardErr)
+		return obs
+	}
+
+	// Another table's guard flushes the node's logs. Then movoor moves a
+	// partition synchronously, and a flush lands after its MovePart row but
+	// before anything flushes its QueryFinish row.
+	require.Equal(t, tiering.ForeignMoveObservation{}, guard(other, boot))
+	moveStart := time.Now()
+	moveCtx := clickhouse.Context(ctx,
+		clickhouse.WithQueryID(fmt.Sprintf("movoor-it-mine-%d-move-1", time.Now().UnixNano())),
+		clickhouse.WithSettings(clickhouse.Settings{"log_comment": "movoor:it-mine"}))
+	_, err = client.DB.ExecContext(moveCtx, "ALTER TABLE movoor_it."+moved+" MOVE PARTITION ID '0' TO DISK 's3_cache'")
+	require.NoError(t, err)
+	_, err = client.DB.ExecContext(ctx, "SYSTEM FLUSH LOGS part_log")
+	require.NoError(t, err)
+
+	obs := guard(moved, moveStart)
+	require.False(t, obs.ForeignActivity, obs.Message)
+	require.False(t, obs.DuplicateInstance, obs.Message)
 }

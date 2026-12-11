@@ -23,14 +23,11 @@ type Observer interface {
 type SQLObserver struct {
 	QueryTimeout time.Duration
 
-	// flushMu/lastFlush coalesce the guard's SYSTEM FLUSH LOGS per node: at
-	// short tick intervals every watched table's guard would otherwise issue
-	// its own flush against the same node within the same tick.
-	flushMu   sync.Mutex
-	lastFlush map[string]time.Time
-
 	evidenceMu sync.Mutex
 	evidence   *partLogEvidenceCache
+
+	readsMu sync.Mutex
+	reads   *systemReadCache
 
 	// frontierHeads holds each watched table's per-group heads as last read
 	// on each node: the lower bound of the next read. The watch set and nodes
@@ -38,6 +35,11 @@ type SQLObserver struct {
 	// replaces its table's entry, so it holds one entry per node and watch.
 	frontierMu    sync.Mutex
 	frontierHeads map[frontierHeadKey]frontierHeadMemory
+
+	// statementLogs holds each node's MOVE statements since boot, read
+	// incrementally by the foreign-mover guard.
+	statementsMu  sync.Mutex
+	statementLogs map[string]*moveStatementLog
 }
 
 type TableObservation struct {
@@ -62,9 +64,12 @@ type TableObservation struct {
 	Mutations         []MutationObservation
 	Partitions        []PartitionObservation
 	InFlightPartNames []string
-	Heads             map[string]int64
-	ResplitQuiet      map[string]time.Duration
-	Conditions        []Condition
+	// OwnPartitionIDs are the partitions of this node×table that movoor's
+	// own legs are moving or recently moved; the guard exempts their moves.
+	OwnPartitionIDs []string
+	Heads           map[string]int64
+	ResplitQuiet    map[string]time.Duration
+	Conditions      []Condition
 }
 
 type PartitionObservation struct {
@@ -127,6 +132,8 @@ type ForeignMoveObservation struct {
 	DuplicateInstance bool
 	ForeignActivity   bool
 	Message           string
+	// OwnMovesActive lists the own partitions system.moves still moves.
+	OwnMovesActive []string
 }
 
 // safetyObserver enumerates every optional capability the controller and
@@ -147,6 +154,7 @@ type safetyObserver interface {
 	CheckMutationsClear(ctx context.Context, client chclient.Client, table TableObservation) error
 	CheckOptimizeFreeSpace(ctx context.Context, client chclient.Client, table TableObservation, verdict Verdict) error
 	CountInsertsSince(ctx context.Context, client chclient.Client, table TableObservation, partitionID string, since time.Time) (uint64, error)
+	CountPartitionMoves(ctx context.Context, client chclient.Client, table TableObservation, partitionID string) (uint64, error)
 }
 
 var _ safetyObserver = (*SQLObserver)(nil)
@@ -173,14 +181,41 @@ func (o *SQLObserver) partLogEvidence() *partLogEvidenceCache {
 	return o.evidence
 }
 
-//nolint:gocognit // Observation intentionally keeps the node-scoped query sequence explicit.
+// shareSystemReads makes every table on a node draw its system-table state
+// from one batched read covering all watches, reused for freshFor. Without
+// it each observation reads its own.
+func (o *SQLObserver) shareSystemReads(watches []EffectiveWatch, freshFor time.Duration) {
+	o.readsMu.Lock()
+	defer o.readsMu.Unlock()
+	o.reads = newSystemReadCache(watches, freshFor)
+}
+
+func (o *SQLObserver) systemReads() *systemReadCache {
+	o.readsMu.Lock()
+	defer o.readsMu.Unlock()
+	if o.reads == nil {
+		o.reads = newSystemReadCache(nil, 0)
+	}
+	return o.reads
+}
+
+// invalidateNode makes the node's next observation read its live state
+// again instead of serving a shared read from before a leg changed it.
+func (o *SQLObserver) invalidateNode(nodeID string) {
+	o.systemReads().invalidate(nodeID)
+}
+
 func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, watch EffectiveWatch) (TableObservation, error) {
 	if watch.Settings == nil {
 		return TableObservation{}, errors.New("watch has no tier settings")
 	}
-	// Evidence comes first: waiting for another table's shared read must not
+	// Shared reads come first: waiting for another table's read must not
 	// eat into this observation's query timeout.
 	evidence, evidenceErr := o.partLogEvidence().tableEvidence(ctx, o, client, watch.Database, watch.Table, partLogLookbackDays(*watch.Settings))
+	reads, err := o.systemReads().tableReads(ctx, o, client, tableKey{database: watch.Database, table: watch.Table})
+	if err != nil {
+		return TableObservation{}, err
+	}
 	queryCtx, cancel := o.queryContext(ctx)
 	defer cancel()
 
@@ -188,8 +223,14 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 		Node:          client.Node,
 		Database:      watch.Database,
 		Table:         watch.Table,
+		UUID:          reads.meta.uuid,
+		Engine:        reads.meta.engine,
+		IsReplicated:  reads.meta.replicated,
+		StoragePolicy: reads.meta.storagePolicy,
+		PartitionKey:  reads.meta.partitionKey,
 		Settings:      watch.Settings.Clone(),
-		ObservedAt:    time.Now().UTC(),
+		Version:       reads.version,
+		ObservedAt:    reads.observedAt,
 		EffectiveMode: watch.Settings.Mode,
 		Heads:         make(map[string]int64),
 	}
@@ -197,12 +238,9 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 		obs.EffectiveMode = ModePlan
 	}
 
-	if err := o.collectTableMetadata(queryCtx, client.DB, &obs); err != nil {
-		return TableObservation{}, err
-	}
 	applyVersionGate(&obs)
-	if err := validateTieringEngine(obs.Engine); err != nil {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityCritical, "unsupported_engine", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
+	if engineErr := validateTieringEngine(obs.Engine); engineErr != nil {
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityCritical, "unsupported_engine", engineErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
 		return obs, nil
 	}
 	layout, err := ParseLayout(obs.Database, obs.Table, obs.PartitionKey, obs.Settings)
@@ -210,42 +248,26 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityCritical, "misconfigured", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
 		return obs, nil
 	}
-	if tzErr := o.applyColumnTimezone(queryCtx, client.DB, &layout); tzErr != nil {
+	if tzErr := applyColumnTimezone(&layout, reads.columns, reads.columnsErr); tzErr != nil {
 		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityCritical, "misconfigured", tzErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
 		return obs, nil
 	}
 	obs.Layout = layout
 
-	if policyErr := o.collectStoragePolicy(queryCtx, client.DB, &obs); policyErr != nil {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "storage_policy_unreadable", policyErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
-	}
-	o.observeReplica(queryCtx, client.DB, &obs)
-	mutations, err := o.collectMutations(queryCtx, client.DB, obs.Database, obs.Table)
-	if err != nil {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "mutations_unreadable", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
-	} else {
-		obs.Mutations = mutations
-	}
+	applyTableHealth(&obs, reads)
 	if evidenceErr != nil {
 		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "part_log_unreadable", evidenceErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
 	} else {
 		obs.PartLogMinTime = evidence.minEvent
 		obs.PartLogReadAt = evidence.readAt
 	}
-	merging, err := o.collectRunningMerges(queryCtx, client.DB, obs.Database, obs.Table)
-	if err != nil {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "merges_unreadable", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
-	}
-	partitions, err := o.collectPartitionRollup(queryCtx, client.DB, obs)
-	if err != nil {
-		return TableObservation{}, err
-	}
+	partitions := rollupPartitions(obs.Layout, reads.parts)
 	for i := range partitions {
 		if event, ok := evidence.partitions[partitions[i].PartitionID]; ok {
 			partitions[i].LatestNewPart = event.LatestNewPart
 			partitions[i].LatestPartLogEvent = event.LatestAny
 		}
-		if _, ok := merging[partitions[i].PartitionID]; ok {
+		if _, ok := reads.merging[partitions[i].PartitionID]; ok {
 			partitions[i].MergeInFlight = true
 		}
 	}
@@ -265,30 +287,30 @@ func (o *SQLObserver) ObserveTable(ctx context.Context, client chclient.Client, 
 	return obs, nil
 }
 
-// collectRunningMerges reports the partition IDs with a merge currently
-// executing on this node. Decide holds those partitions: a MOVE of parts that
-// are mid-merge is rejected by ClickHouse, and a second OPTIMIZE is at best a
-// no-op — surfacing the merge keeps the plan (and its apply buttons) honest.
-func (o *SQLObserver) collectRunningMerges(ctx context.Context, db *sql.DB, database string, table string) (map[string]struct{}, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT DISTINCT partition_id
-		FROM system.merges
-		WHERE database = ? AND table = ?
-	`, database, table)
-	if err != nil {
-		return nil, err
+// applyTableHealth records the table's storage policy, replica health and
+// unfinished mutations on obs, with a warning for each that could not be
+// read, and a warning when running merges could not be read.
+func applyTableHealth(obs *TableObservation, reads tableSystemReads) {
+	if policyErr := applyStoragePolicy(obs, reads.volumes, reads.policiesErr); policyErr != nil {
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "storage_policy_unreadable", policyErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
 	}
-	defer rows.Close()
-
-	merging := make(map[string]struct{})
-	for rows.Next() {
-		var partitionID string
-		if scanErr := rows.Scan(&partitionID); scanErr != nil {
-			return nil, scanErr
+	// A replicated table whose health cannot be read keeps Replica nil, so
+	// replicaGate holds its partitions. Unreplicated tables have none.
+	if obs.IsReplicated {
+		if reads.replicaErr != nil {
+			obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "replica_health_unreadable", reads.replicaErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
+		} else {
+			obs.Replica = reads.replica
 		}
-		merging[partitionID] = struct{}{}
 	}
-	return merging, rows.Err()
+	if reads.mutationsErr != nil {
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "mutations_unreadable", reads.mutationsErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
+	} else {
+		obs.Mutations = reads.mutations
+	}
+	if reads.mergesErr != nil {
+		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "merges_unreadable", reads.mergesErr.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
+	}
 }
 
 func (o *SQLObserver) CaptureBootTime(ctx context.Context, client chclient.Client) (time.Time, error) {
@@ -342,6 +364,12 @@ func (o *SQLObserver) ObserveForeignMovesSince(ctx context.Context, client chcli
 	queryCtx, cancel := o.queryContext(ctx)
 	defer cancel()
 
+	// The server's clock bounds the next statement read: query_log stamps
+	// rows with it, and movoor's clock may be skewed.
+	var readStart time.Time
+	if err := client.DB.QueryRowContext(queryCtx, "SELECT now64(6)").Scan(&readStart); err != nil {
+		return ForeignMoveObservation{}, fmt.Errorf("read server clock before foreign-mover guard: %w", err)
+	}
 	if err := o.flushGuardLogs(queryCtx, client); err != nil {
 		return ForeignMoveObservation{}, err
 	}
@@ -353,24 +381,29 @@ func (o *SQLObserver) ObserveForeignMovesSince(ctx context.Context, client chcli
 	if live.DuplicateInstance || live.ForeignActivity {
 		return live, nil
 	}
-	recent, err := o.collectRecentMoveStatements(queryCtx, client.DB, table, instanceID, since)
+	statements, err := o.moveStatements(queryCtx, client, bootTime, readStart)
 	if err != nil {
 		return ForeignMoveObservation{}, err
 	}
-	if recent.DuplicateInstance || recent.ForeignActivity {
+	if recent := classifyRecentMoveStatements(statements, table.Table, instanceID, since); recent.DuplicateInstance || recent.ForeignActivity {
 		return recent, nil
 	}
-	active, err := o.collectActiveMoveEvents(queryCtx, client.DB, table)
+	own := makeStringSet(table.OwnPartitionIDs)
+	active, err := o.collectActiveMoveEvents(queryCtx, client.DB, table, own)
 	if err != nil {
 		return ForeignMoveObservation{}, err
 	}
 	if active.ForeignActivity {
 		return active, nil
 	}
-	anonymous, err := o.collectAnonymousMovePartEventsSince(queryCtx, client.DB, table, bootTime, since)
+	for partitionID := range movedPartitions(statements, table.Table, instanceID) {
+		own[partitionID] = struct{}{}
+	}
+	anonymous, err := o.collectAnonymousMovePartEventsSince(queryCtx, client.DB, table, own, since)
 	if err != nil {
 		return ForeignMoveObservation{}, err
 	}
+	anonymous.OwnMovesActive = active.OwnMovesActive
 	return anonymous, nil
 }
 
@@ -434,16 +467,36 @@ func (o *SQLObserver) CountInsertsSince(ctx context.Context, client chclient.Cli
 	defer cancel()
 
 	var count uint64
-	if err := client.DB.QueryRowContext(queryCtx, `
+	if err := client.DB.QueryRowContext(queryCtx, sinceParamPrefix+`
 		SELECT count()
 		FROM system.part_log
-		WHERE database = ?
+		WHERE `+partLogSinceBound+`
+			AND database = ?
 			AND table = ?
 			AND partition_id = ?
 			AND event_type = 'NewPart'
-			AND event_time_microseconds > toDateTime64(?, 6)
-	`, table.Database, table.Table, partitionID, dateTime64MicrosParam(since)).Scan(&count); err != nil {
+			AND event_time_microseconds > since
+	`, dateTime64MicrosParam(since), table.Database, table.Table, partitionID).Scan(&count); err != nil {
 		return 0, fmt.Errorf("count fresh inserts for %s.%s partition %s: %w", table.Database, table.Table, partitionID, err)
+	}
+	return count, nil
+}
+
+// CountPartitionMoves returns how many of the partition's parts
+// system.moves is moving now. Moves run async, so an attempt that failed can
+// leave parts moving; a MOVE re-issued while they do fails with
+// PART_IS_TEMPORARILY_LOCKED.
+func (o *SQLObserver) CountPartitionMoves(ctx context.Context, client chclient.Client, table TableObservation, partitionID string) (uint64, error) {
+	queryCtx, cancel := o.queryContext(ctx)
+	defer cancel()
+
+	var count uint64
+	if err := client.DB.QueryRowContext(queryCtx, `
+		SELECT count()
+		FROM system.moves
+		WHERE database = ? AND table = ? AND startsWith(part_name, concat(?, '_'))
+	`, table.Database, table.Table, partitionID).Scan(&count); err != nil {
+		return 0, fmt.Errorf("count running moves for %s.%s partition %s: %w", table.Database, table.Table, partitionID, err)
 	}
 	return count, nil
 }
@@ -476,16 +529,20 @@ func (o *SQLObserver) CountColdSideMerges(ctx context.Context, client chclient.C
 	queryCtx, cancel := o.queryContext(ctx)
 	defer cancel()
 
+	// event_date leads part_log's sorting key, so it is what skips the days
+	// before `since`; the day before since's UTC date covers any server
+	// timezone.
 	var count uint64
 	if err := client.DB.QueryRowContext(queryCtx, `
 		SELECT count()
 		FROM system.part_log
-		WHERE database = ?
+		WHERE event_date >= toDate(?)
+			AND event_time > ?
+			AND database = ?
 			AND table = ?
 			AND event_type = 'MergeParts'
 			AND disk_name = ?
-			AND event_time > ?
-	`, table.Database, table.Table, table.Settings.TargetDisk, since).Scan(&count); err != nil {
+	`, since.UTC().AddDate(0, 0, -1).Format(time.DateOnly), since, table.Database, table.Table, table.Settings.TargetDisk).Scan(&count); err != nil {
 		return 0, err
 	}
 	return count, nil
@@ -566,28 +623,15 @@ func saturatingDouble(value uint64) uint64 {
 // own surveillance SELECTs contain the literal 'MOVE PARTITION' in their
 // WHERE clauses and would otherwise be detected as foreign movers.
 // flushGuardLogs flushes the two log tables the guard reads, scoped (not a
-// full SYSTEM FLUSH LOGS) and at most once per node per coalescing window.
-// The guard tolerates sub-second staleness: the event layer auto-resumes on
-// clean ticks.
+// full SYSTEM FLUSH LOGS), on every guard run. A small partition's MovePart
+// row is queued before its statement's QueryFinish row, so another run's
+// flush can land between the two: a run that skipped its own flush after it
+// saw movoor's own move in part_log with no statement in query_log, and
+// paused tiering.
 func (o *SQLObserver) flushGuardLogs(ctx context.Context, client chclient.Client) error {
-	const flushCoalesceWindow = 500 * time.Millisecond
-
-	o.flushMu.Lock()
-	if o.lastFlush == nil {
-		o.lastFlush = make(map[string]time.Time)
-	}
-	if last, ok := o.lastFlush[client.Node.ID]; ok && time.Since(last) < flushCoalesceWindow {
-		o.flushMu.Unlock()
-		return nil
-	}
-	o.flushMu.Unlock()
-
 	if _, err := client.DB.ExecContext(ctx, "SYSTEM FLUSH LOGS query_log, part_log"); err != nil {
 		return fmt.Errorf("flush query logs before foreign-mover guard: %w", err)
 	}
-	o.flushMu.Lock()
-	o.lastFlush[client.Node.ID] = time.Now()
-	o.flushMu.Unlock()
 	return nil
 }
 
@@ -610,8 +654,14 @@ func (o *SQLObserver) collectLiveMoveStatements(ctx context.Context, db *sql.DB,
 	return classifyMoveStatementRows(rows, instanceID)
 }
 
-func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, table TableObservation) (ForeignMoveObservation, error) {
+// collectActiveMoveEvents flags a part in system.moves that movoor is not
+// moving: neither an in-flight leg's part nor a part of one of the table's
+// own partitions. It reports which own partitions are still moving, so a
+// leg that ended while ClickHouse still moves its parts stays exempt until
+// they drain.
+func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, table TableObservation, own map[string]struct{}) (ForeignMoveObservation, error) {
 	allowed := makeStringSet(table.InFlightPartNames)
+	moving := make(map[string]struct{})
 	rows, err := db.QueryContext(ctx, `
 		SELECT part_name, target_disk_name
 		FROM system.moves
@@ -628,6 +678,12 @@ func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, t
 		if scanErr := rows.Scan(&partName, &targetDisk); scanErr != nil {
 			return ForeignMoveObservation{}, scanErr
 		}
+		if partitionID, ok := partNamePartitionID(partName); ok {
+			if _, isOwn := own[partitionID]; isOwn {
+				moving[partitionID] = struct{}{}
+				continue
+			}
+		}
 		if _, ok := allowed[partName]; ok {
 			continue
 		}
@@ -636,7 +692,16 @@ func (o *SQLObserver) collectActiveMoveEvents(ctx context.Context, db *sql.DB, t
 	if rowsErr := rows.Err(); rowsErr != nil {
 		return ForeignMoveObservation{}, rowsErr
 	}
-	return ForeignMoveObservation{}, nil
+	return ForeignMoveObservation{OwnMovesActive: slices.Sorted(maps.Keys(moving))}, nil
+}
+
+// partNamePartitionID returns the partition ID a MergeTree part name starts
+// with: <partition_id>_<min_block>_<max_block>_<level>[_<mutation>].
+// Partition IDs are numbers, dates, hex hashes or '-'-joined numbers, so
+// they hold no '_'.
+func partNamePartitionID(partName string) (string, bool) {
+	partitionID, _, ok := strings.Cut(partName, "_")
+	return partitionID, ok && partitionID != ""
 }
 
 // dateTime64MicrosParam renders a timestamp at full microsecond precision for
@@ -655,76 +720,29 @@ func dateTime64MicrosParam(value time.Time) string {
 const sinceParamPrefix = `
 		WITH toDateTime64(?, 6) AS since`
 
-// recentMoveStatementsFilter selects ALTER ... MOVE PARTITION statements in
-// system.query_log that started at or after the bound boot reference, for the
-// bound table name. It accepts every row type a statement that actually ran
-// can leave: servers with log_queries_min_type = QUERY_FINISH (enforced as a
-// readonly profile constraint on our production clusters) never write
-// QueryStart rows, and default servers write both QueryStart and
-// QueryFinish. Callers keep one row per query_id. ClickHouse logs a failed
-// or killed ALTER as ExceptionBeforeStart even after it moved parts, so that
-// type counts too. Finish rows exist only while
-// log_queries_min_query_duration_ms is 0, because async moves log 0 ms.
-// Every row of a statement is logged at or after its start, so the
-// event_time bound drops nothing the start-time predicate keeps; it lets
-// query_log's event_time index skip what precedes the bound, where the start
-// time alone made every call scan two days of query_log. Queries bind the
-// bound once, as `since`, through sinceParamPrefix.
-const recentMoveStatementsFilter = `
-		FROM system.query_log
-		WHERE type IN ('QueryStart', 'QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
-			AND query_kind = 'Alter'
-			AND event_date >= today() - 1
-			AND event_time >= toDateTime(since)
-			AND query_start_time_microseconds >= since
-			AND positionCaseInsensitive(query, 'MOVE PARTITION') > 0
-			AND positionCaseInsensitive(query, ?) > 0
-`
+// partLogSinceBound bounds a system.part_log read at `since` by the table's
+// sorting key, (event_date, event_time). A bound on event_time_microseconds
+// alone skips nothing on production, where it selected all 130,056 marks of
+// part_log on every guard run; this bound selects a few hundred. toDateTime
+// rounds down, so it drops nothing the microsecond predicate keeps.
+const partLogSinceBound = `event_date >= toDate(since) AND event_time >= toDateTime(since)`
 
-// collectRecentMoveStatements looks for MOVE statements that started AFTER
-// this reconciler's boot reference. Pre-boot statements are history, not live
-// overlap — a predecessor's finished moves (or the fixture's own seeding)
-// must never wedge the controller into a permanent pause. A predecessor's
-// still-running moves are caught by the event layer (system.moves) instead,
-// which drains naturally.
-func (o *SQLObserver) collectRecentMoveStatements(ctx context.Context, db *sql.DB, table TableObservation, instanceID string, bootTime time.Time) (ForeignMoveObservation, error) {
+// collectAnonymousMovePartEventsSince flags a MovePart event at or after
+// eventSince whose partition is not one of movoor's own (a recent leg's, or
+// one movoor's own MOVE statements name) and whose part movoor is not
+// moving.
+func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, db *sql.DB, table TableObservation, ownPartitions map[string]struct{}, eventSince time.Time) (ForeignMoveObservation, error) {
 	rows, err := db.QueryContext(ctx, sinceParamPrefix+`
-		SELECT
-			query_id,
-			coalesce(log_comment, '') AS log_comment,
-			query
-		`+recentMoveStatementsFilter+`
-		ORDER BY query_start_time_microseconds DESC
-		LIMIT 1 BY query_id
-		LIMIT 20
-	`, dateTime64MicrosParam(bootTime), table.Table)
-	if err != nil {
-		return ForeignMoveObservation{}, fmt.Errorf("read system.query_log for foreign moves: %w", err)
-	}
-	defer rows.Close()
-
-	return classifyMoveStatementRows(rows, instanceID)
-}
-
-func (o *SQLObserver) collectAnonymousMovePartEvents(ctx context.Context, db *sql.DB, table TableObservation, bootTime time.Time) (ForeignMoveObservation, error) {
-	return o.collectAnonymousMovePartEventsSince(ctx, db, table, bootTime, bootTime)
-}
-
-func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, db *sql.DB, table TableObservation, statementSince time.Time, eventSince time.Time) (ForeignMoveObservation, error) {
-	statementPartitions, err := o.collectRecentMoveStatementPartitions(ctx, db, table, statementSince)
-	if err != nil {
-		return ForeignMoveObservation{}, err
-	}
-	rows, err := db.QueryContext(ctx, `
 		SELECT partition_id, part_name
 		FROM system.part_log
-		WHERE database = ?
-				AND table = ?
-				AND event_type = 'MovePart'
-				AND event_time_microseconds >= toDateTime64(?, 6)
-			ORDER BY event_time_microseconds DESC
-			LIMIT 20
-	`, table.Database, table.Table, dateTime64MicrosParam(eventSince))
+		WHERE `+partLogSinceBound+`
+			AND database = ?
+			AND table = ?
+			AND event_type = 'MovePart'
+			AND event_time_microseconds >= since
+		ORDER BY event_time_microseconds DESC
+		LIMIT 20
+	`, dateTime64MicrosParam(eventSince), table.Database, table.Table)
 	if err != nil {
 		return ForeignMoveObservation{}, fmt.Errorf("read system.part_log for anonymous move events: %w", err)
 	}
@@ -739,7 +757,7 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 		if scanErr := rows.Scan(&partitionID, &partName); scanErr != nil {
 			return ForeignMoveObservation{}, scanErr
 		}
-		if _, ok := statementPartitions[partitionID]; ok {
+		if _, ok := ownPartitions[partitionID]; ok {
 			continue
 		}
 		if _, ok := inFlight[partName]; ok {
@@ -751,32 +769,6 @@ func (o *SQLObserver) collectAnonymousMovePartEventsSince(ctx context.Context, d
 		return ForeignMoveObservation{}, rowsErr
 	}
 	return ForeignMoveObservation{}, nil
-}
-
-func (o *SQLObserver) collectRecentMoveStatementPartitions(ctx context.Context, db *sql.DB, table TableObservation, bootTime time.Time) (map[string]struct{}, error) {
-	rows, err := db.QueryContext(ctx, sinceParamPrefix+`
-		SELECT query
-		`+recentMoveStatementsFilter+`
-		ORDER BY query_start_time_microseconds DESC
-		LIMIT 1 BY query_id
-		LIMIT 100
-	`, dateTime64MicrosParam(bootTime), table.Table)
-	if err != nil {
-		return nil, fmt.Errorf("read system.query_log for move statement partitions: %w", err)
-	}
-	defer rows.Close()
-
-	out := make(map[string]struct{})
-	for rows.Next() {
-		var query string
-		if scanErr := rows.Scan(&query); scanErr != nil {
-			return nil, scanErr
-		}
-		if partitionID, ok := extractMovePartitionID(query); ok {
-			out[partitionID] = struct{}{}
-		}
-	}
-	return out, rows.Err()
 }
 
 func classifyMoveStatementRows(rows *sql.Rows, instanceID string) (ForeignMoveObservation, error) {
@@ -889,46 +881,18 @@ func (o *SQLObserver) RefreshPartition(ctx context.Context, client chclient.Clie
 	return PartitionObservation{}, sql.ErrNoRows
 }
 
-func (o *SQLObserver) collectTableMetadata(ctx context.Context, db *sql.DB, obs *TableObservation) error {
-	var isReplicated uint8
-	if err := db.QueryRowContext(ctx, `
-		SELECT
-			uuid,
-			engine,
-			storage_policy,
-			partition_key,
-			startsWith(engine, 'Replicated') AS is_replicated,
-			version(),
-			now64(6)
-		FROM system.tables
-		WHERE database = ? AND name = ?
-		LIMIT 1
-	`, obs.Database, obs.Table).Scan(
-		&obs.UUID,
-		&obs.Engine,
-		&obs.StoragePolicy,
-		&obs.PartitionKey,
-		&isReplicated,
-		&obs.Version,
-		&obs.ObservedAt,
-	); err != nil {
-		return fmt.Errorf("read system.tables for %s.%s: %w", obs.Database, obs.Table, err)
-	}
-	obs.IsReplicated = isReplicated == 1
-	return nil
-}
-
-func (o *SQLObserver) applyColumnTimezone(ctx context.Context, db *sql.DB, layout *TableLayout) error {
+// applyColumnTimezone takes a partitionTime layout's timezone from its age
+// column's type when the settings name none.
+func applyColumnTimezone(layout *TableLayout, columns map[string]string, columnsErr error) error {
 	if layout.Basis != AgeBasisPartitionTime || layout.TimeZone != "" || layout.AgeField == "" {
 		return nil
 	}
-	var columnType string
-	if err := db.QueryRowContext(ctx, `
-		SELECT type
-		FROM system.columns
-		WHERE database = ? AND table = ? AND name = ?
-		LIMIT 1
-	`, layout.Database, layout.Table, layout.AgeField).Scan(&columnType); err != nil {
+	columnType, ok := columns[layout.AgeField]
+	if columnsErr != nil || !ok {
+		err := columnsErr
+		if err == nil {
+			err = sql.ErrNoRows
+		}
 		return fmt.Errorf("read timezone for partition column %s.%s.%s: %w", layout.Database, layout.Table, layout.AgeField, err)
 	}
 	layout.TimeZone = parseColumnTimezone(columnType)
@@ -998,49 +962,24 @@ func clickHouseMajorMinor(version string) (int, int, bool) {
 	return major, minor, true
 }
 
-func (o *SQLObserver) collectStoragePolicy(ctx context.Context, db *sql.DB, obs *TableObservation) error {
-	rows, err := db.QueryContext(ctx, `
-		SELECT
-			policy_name,
-			volume_name,
-			volume_priority,
-			arrayStringConcat(disks, ',') AS disks_csv,
-			move_factor
-		FROM system.storage_policies
-		WHERE policy_name = ?
-		ORDER BY volume_priority
-	`, obs.StoragePolicy)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-
-	var volumes []StorageVolume
-	for rows.Next() {
-		var volume StorageVolume
-		var disksCSV string
-		if scanErr := rows.Scan(&volume.Policy, &volume.Volume, &volume.Priority, &disksCSV, &volume.MoveFactor); scanErr != nil {
-			return scanErr
-		}
-		if disksCSV != "" {
-			volume.Disks = strings.Split(disksCSV, ",")
-		}
-		volumes = append(volumes, volume)
-	}
-	if rowsErr := rows.Err(); rowsErr != nil {
-		return rowsErr
+// applyStoragePolicy checks the table's storage policy, its volumes in
+// priority order, for the target disk and the hot volume.
+func applyStoragePolicy(obs *TableObservation, volumes []StorageVolume, policiesErr error) error {
+	if policiesErr != nil {
+		return policiesErr
 	}
 	if len(volumes) == 0 {
 		return fmt.Errorf("storage policy %q was not observed", obs.StoragePolicy)
 	}
 
-	targetVolumeIndex := -1
-	for i, volume := range volumes {
+	// The volume just before the target's in priority order is the hot one.
+	var beforeTarget string
+	for _, volume := range volumes {
 		if slices.Contains(volume.Disks, obs.Settings.TargetDisk) {
 			obs.TargetDiskFound = true
-			targetVolumeIndex = i
 			break
 		}
+		beforeTarget = volume.Volume
 	}
 	if !obs.TargetDiskFound {
 		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityCritical, "target_disk_missing", "target disk is not present in the table storage policy", obs.Node.ID, obs.Database, obs.Table, "", ""))
@@ -1052,8 +991,8 @@ func (o *SQLObserver) collectStoragePolicy(ctx context.Context, db *sql.DB, obs 
 		if !slices.ContainsFunc(volumes, func(v StorageVolume) bool { return v.Volume == obs.Settings.HotVolume }) {
 			obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityCritical, "hot_volume_missing", fmt.Sprintf("configured hotVolume %q is not present in storage policy %q", obs.Settings.HotVolume, obs.StoragePolicy), obs.Node.ID, obs.Database, obs.Table, "", ""))
 		}
-	} else if targetVolumeIndex > 0 {
-		obs.HotVolume = volumes[targetVolumeIndex-1].Volume
+	} else if obs.TargetDiskFound {
+		obs.HotVolume = beforeTarget
 	}
 	for _, volume := range volumes {
 		if volume.Volume == obs.HotVolume && volume.MoveFactor > 0 {
@@ -1267,102 +1206,13 @@ func (o *SQLObserver) storeFrontierHeads(key frontierHeadKey, memory frontierHea
 	o.frontierHeads[key] = memory
 }
 
-// observeReplica records a replicated table's health on obs, or a warning
-// condition when it cannot be read, leaving Replica nil so replicaGate holds
-// the table's partitions. Unreplicated tables have none.
-func (o *SQLObserver) observeReplica(ctx context.Context, db *sql.DB, obs *TableObservation) {
-	if !obs.IsReplicated {
-		return
-	}
-	replica, err := o.collectReplica(ctx, db, obs.Database, obs.Table)
-	if err != nil {
-		obs.Conditions = append(obs.Conditions, NewCondition(ConditionSeverityWarning, "replica_health_unreadable", err.Error(), obs.Node.ID, obs.Database, obs.Table, "", ""))
-		return
-	}
-	obs.Replica = replica
-}
-
-func (o *SQLObserver) collectReplica(ctx context.Context, db *sql.DB, database string, table string) (*ReplicaObservation, error) {
-	var obs ReplicaObservation
-	if err := db.QueryRowContext(ctx, `
-		SELECT
-			is_readonly,
-			is_session_expired,
-			queue_size,
-			absolute_delay
-		FROM system.replicas
-		WHERE database = ? AND table = ?
-		LIMIT 1
-	`, database, table).Scan(&obs.Readonly, &obs.SessionExpired, &obs.QueueSize, &obs.AbsoluteDelaySeconds); err != nil {
-		return nil, err
-	}
-
-	rows, err := db.QueryContext(ctx, `
-		SELECT arrayStringConcat(parts_to_merge, ',') AS parts_to_merge_csv
-		FROM system.replication_queue
-		WHERE database = ? AND table = ? AND type = 'MERGE_PARTS'
-	`, database, table)
-	if err != nil {
-		return nil, fmt.Errorf("read replication queue: %w", err)
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var partsCSV string
-		if scanErr := rows.Scan(&partsCSV); scanErr != nil {
-			return nil, fmt.Errorf("read replication queue: %w", scanErr)
-		}
-		if partsCSV != "" {
-			obs.MergeQueue = append(obs.MergeQueue, strings.Split(partsCSV, ",")...)
-		}
-	}
-	// A partial merge queue could hide the merge replicaGate looks for, so a
-	// failed read counts as unreadable replica health.
-	if rowsErr := rows.Err(); rowsErr != nil {
-		return nil, fmt.Errorf("read replication queue: %w", rowsErr)
-	}
-	return &obs, nil
-}
-
 func (o *SQLObserver) collectMutations(ctx context.Context, db *sql.DB, database string, table string) ([]MutationObservation, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT
-			mutation_id,
-			command,
-			is_done,
-			parts_to_do,
-			arrayStringConcat(parts_to_do_names, ',') AS parts_to_do_names_csv,
-			coalesce(latest_failed_part, ''),
-			coalesce(latest_fail_reason, '')
-		FROM system.mutations
-		WHERE database = ? AND table = ? AND is_done = 0
-		ORDER BY create_time
-	`, database, table)
+	key := tableKey{database: database, table: table}
+	mutations, err := queryMutations(ctx, db, []tableKey{key})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-
-	var out []MutationObservation
-	for rows.Next() {
-		var mutation MutationObservation
-		var partsToDoCSV string
-		if scanErr := rows.Scan(
-			&mutation.MutationID,
-			&mutation.Command,
-			&mutation.IsDone,
-			&mutation.PartsToDo,
-			&partsToDoCSV,
-			&mutation.LatestFailedPart,
-			&mutation.LatestFailReason,
-		); scanErr != nil {
-			return nil, scanErr
-		}
-		if partsToDoCSV != "" {
-			mutation.PartsToDoNames = strings.Split(partsToDoCSV, ",")
-		}
-		out = append(out, mutation)
-	}
-	return out, rows.Err()
+	return mutations[key], nil
 }
 
 type partLogEvidence struct {
@@ -1387,74 +1237,43 @@ func partLogLookbackDays(settings TierSettings) int {
 }
 
 func (o *SQLObserver) collectPartitionRollup(ctx context.Context, db *sql.DB, table TableObservation) ([]PartitionObservation, error) {
-	rows, err := db.QueryContext(ctx, `
-		SELECT
-			partition,
-			partition_id,
-			name,
-			hash_of_all_files,
-			disk_name,
-			rows,
-			bytes_on_disk,
-			modification_time
-		FROM system.parts
-		WHERE database = ? AND table = ? AND active
-		ORDER BY partition_id, name
-	`, table.Database, table.Table)
+	key := tableKey{database: table.Database, table: table.Table}
+	parts, err := queryParts(ctx, db, []tableKey{key})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	return rollupPartitions(table.Layout, parts[key]), nil
+}
 
+// rollupPartitions sums a table's active parts, ordered by partition ID and
+// name, into partitions in that order.
+func rollupPartitions(layout TableLayout, parts []partRow) []PartitionObservation {
 	byID := make(map[string]*PartitionObservation)
 	order := make([]string, 0)
-	for rows.Next() {
-		var partition string
-		var partitionID string
-		var partName string
-		var hash string
-		var disk string
-		var partRows uint64
-		var bytesOnDisk uint64
-		var modificationTime time.Time
-		if scanErr := rows.Scan(
-			&partition,
-			&partitionID,
-			&partName,
-			&hash,
-			&disk,
-			&partRows,
-			&bytesOnDisk,
-			&modificationTime,
-		); scanErr != nil {
-			return nil, scanErr
-		}
-		item, ok := byID[partitionID]
+	for _, part := range parts {
+		item, ok := byID[part.partitionID]
 		if !ok {
-			parsed, parseErr := table.Layout.ParsePartition(partition)
+			parsed, parseErr := layout.ParsePartition(part.partition)
 			item = &PartitionObservation{
-				Partition:   partition,
-				PartitionID: partitionID,
+				Partition:   part.partition,
+				PartitionID: part.partitionID,
 			}
 			if parseErr == nil {
 				item.GroupKey = parsed.GroupKey
 				item.AgeString = parsed.AgeString
 				item.AgeInteger = parsed.AgeInteger
 			}
-			byID[partitionID] = item
-			order = append(order, partitionID)
+			byID[part.partitionID] = item
+			order = append(order, part.partitionID)
 		}
 		item.ActiveParts++
-		item.Rows += partRows
-		item.BytesOnDisk += bytesOnDisk
-		if modificationTime.After(item.MaxModificationTime) {
-			item.MaxModificationTime = modificationTime
+		item.Rows += part.rows
+		item.BytesOnDisk += part.bytesOnDisk
+		if part.modificationTime.After(item.MaxModificationTime) {
+			item.MaxModificationTime = part.modificationTime
 		}
-		addDiskPart(item, disk)
-		item.Hashes = append(item.Hashes, PartHash{Name: partName, Hash: hash, Disk: disk})
-	}
-	if rowsErr := rows.Err(); rowsErr != nil {
-		return nil, rowsErr
+		addDiskPart(item, part.disk)
+		item.Hashes = append(item.Hashes, PartHash{Name: part.name, Hash: part.hash, Disk: part.disk})
 	}
 	out := make([]PartitionObservation, 0, len(order))
 	for _, id := range order {
@@ -1464,7 +1283,7 @@ func (o *SQLObserver) collectPartitionRollup(ctx context.Context, db *sql.DB, ta
 		})
 		out = append(out, *item)
 	}
-	return out, nil
+	return out
 }
 
 func addDiskPart(item *PartitionObservation, disk string) {

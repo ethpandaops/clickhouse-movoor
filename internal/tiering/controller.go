@@ -69,13 +69,16 @@ type controller struct {
 	bootTimes        map[string]time.Time
 	foreignClean     map[string]int
 	foreignGuardSeen map[string]time.Time
-	probeLast        map[string]time.Time
-	stalled          map[string]stalledPartition
-	resplitFlaps     map[string]int
-	sideMergeLast    map[string]time.Time
-	kicks            map[string]chan struct{}
-	failureLogs      map[string]failureLogState
-	observeSlots     map[string]chan struct{}
+	// ownLegs holds, by flight key, until when the guard exempts moves of a
+	// partition movoor's own leg moved.
+	ownLegs       map[string]time.Time
+	probeLast     map[string]time.Time
+	stalled       map[string]stalledPartition
+	resplitFlaps  map[string]int
+	sideMergeLast map[string]time.Time
+	kicks         map[string]chan struct{}
+	failureLogs   map[string]failureLogState
+	observeSlots  map[string]chan struct{}
 }
 
 func New(log *slog.Logger, clients []chclient.Client, cfg ControllerConfig) *controller {
@@ -88,9 +91,11 @@ func New(log *slog.Logger, clients []chclient.Client, cfg ControllerConfig) *con
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
-	// Reconcile loops are not phase-aligned, so a node's shared part_log read
-	// serves every loop that observes within half an interval of it.
+	// Reconcile loops are not phase-aligned, so a node's shared part_log and
+	// system-table reads serve every loop that observes within half an
+	// interval of them.
 	observer.sharePartLogEvidence(cfg.Watches, interval/2)
+	observer.shareSystemReads(cfg.Watches, interval/2)
 	instanceID := cfg.InstanceID
 	if instanceID == "" {
 		instanceID = "default"
@@ -271,6 +276,14 @@ func (c *controller) watch(database string, table string) (EffectiveWatch, bool)
 		}
 	}
 	return EffectiveWatch{}, false
+}
+
+// invalidateObservations makes the node's next observation read ClickHouse
+// rather than a shared read taken before a leg changed the node.
+func (c *controller) invalidateObservations(nodeID string) {
+	if invalidator, ok := c.observer.(interface{ invalidateNode(nodeID string) }); ok {
+		invalidator.invalidateNode(nodeID)
+	}
 }
 
 func (c *controller) instanceID() string {

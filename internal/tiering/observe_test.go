@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -71,88 +72,121 @@ func TestSQLObserverObserveWarningsAndErrors(t *testing.T) {
 	observer := NewSQLObserver(0)
 	_, err := observer.ObserveTable(t.Context(), chclient.Client{}, EffectiveWatch{Settings: nil})
 	require.ErrorContains(t, err, "no tier settings")
+	now := time.Now().UTC()
+	observe := func(t *testing.T, f systemReadsFixture, settings TierSettings) (TableObservation, error) {
+		t.Helper()
+		db, mock, mockErr := sqlmock.New()
+		require.NoError(t, mockErr)
+		defer db.Close()
+		expectEvidence(mock, now, now.Add(-time.Hour), now.Add(-2*time.Hour))
+		f.now = now
+		expectSystemReads(mock, f)
+		observed, observeErr := NewSQLObserver(time.Second).ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
+		require.NoError(t, mock.ExpectationsWereMet())
+		return observed, observeErr
+	}
 
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
-	mock.ExpectQuery("FROM system.tables").WillReturnError(errors.New("metadata failed"))
-	_, err = observer.ObserveTable(t.Context(), chclient.Client{DB: db}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
+	_, err = observe(t, systemReadsFixture{tablesErr: errors.New("metadata failed")}, settings)
 	require.ErrorContains(t, err, "metadata failed")
-	require.NoError(t, mock.ExpectationsWereMet())
 
-	db2, mock2, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db2.Close()
-	mock2.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", "ReplicatedMergeTree", "policy", "tuple()", uint8(1), "26.3.66.4", time.Now().UTC()))
-	obs, err := observer.ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db2}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
+	obs, err := observe(t, systemReadsFixture{partitionKey: "tuple()"}, settings)
 	require.NoError(t, err)
 	require.Len(t, obs.Conditions, 1)
 	require.Equal(t, ConditionSeverityCritical, obs.Conditions[0].Severity)
 
-	dbUnsupported, mockUnsupported, err := sqlmock.New()
-	require.NoError(t, err)
-	defer dbUnsupported.Close()
-	mockUnsupported.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", "Distributed", "policy", "(network_id, intDiv(block_number, 100))", uint8(0), "26.3.66.4", time.Now().UTC()))
-	obs, err = observer.ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: dbUnsupported}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
+	obs, err = observe(t, systemReadsFixture{engine: "Distributed"}, settings)
 	require.NoError(t, err)
 	require.Equal(t, "unsupported_engine", obs.Conditions[0].Code)
-	require.NoError(t, mockUnsupported.ExpectationsWereMet())
 
-	db3, mock3, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db3.Close()
-	mock3.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(time.Now().UTC(), civilDate(time.Now().UTC())))
-	mock3.ExpectQuery("FROM system.part_log").WillReturnError(errors.New("partlog failed"))
-	expectMetadata(mock3, "ReplicatedMergeTree", "(network_id, intDiv(block_number, 100))", time.Now().UTC())
-	mock3.ExpectQuery("FROM system.storage_policies").WillReturnError(errors.New("storage failed"))
-	mock3.ExpectQuery("FROM system.replicas").WillReturnError(errors.New("replica failed"))
-	mock3.ExpectQuery("FROM system.mutations").WillReturnError(errors.New("mutations failed"))
-	mock3.ExpectQuery("FROM system.parts").WillReturnError(errors.New("parts failed"))
-	_, err = observer.ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db3}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
+	_, err = observe(t, systemReadsFixture{clockErr: errors.New("clock failed")}, settings)
+	require.ErrorContains(t, err, "clock failed")
+
+	_, err = observe(t, systemReadsFixture{partsErr: errors.New("parts failed")}, settings)
 	require.ErrorContains(t, err, "parts failed")
-	require.NoError(t, mock3.ExpectationsWereMet())
+
+	// Unreadable health, mutations, merges and storage policy each warn
+	// without failing the observation; part_log evidence still applies.
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db.Close()
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(now, civilDate(now)))
+	mock.ExpectQuery("FROM system.part_log").WillReturnError(errors.New("partlog failed"))
+	expectSystemReads(mock, systemReadsFixture{now: now, policiesErr: errors.New("storage failed"), replicasErr: errors.New("replica failed"), mutationsErr: errors.New("mutations failed"), mergesErr: errors.New("merges failed")})
+	mock.ExpectQuery("SELECT _partition_id").WillReturnError(errors.New("heads failed"))
+	obs, err = NewSQLObserver(time.Second).ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &settings})
+	require.NoError(t, err)
+	codes := make([]string, 0, len(obs.Conditions))
+	for _, condition := range obs.Conditions {
+		codes = append(codes, condition.Code)
+	}
+	require.ElementsMatch(t, []string{"storage_policy_unreadable", "replica_health_unreadable", "mutations_unreadable", "part_log_unreadable", "merges_unreadable", "frontier_head_query_failed"}, codes)
+	require.Nil(t, obs.Replica)
+	require.NoError(t, mock.ExpectationsWereMet())
+
+	obs, err = observe(t, systemReadsFixture{queueErr: errors.New("queue missing")}, settings)
+	require.NoError(t, err)
+	// Any failed replication_queue read makes replica health unreadable: a
+	// partial queue could hide the merge replicaGate looks for.
+	idx := slices.IndexFunc(obs.Conditions, func(c Condition) bool { return c.Code == "replica_health_unreadable" })
+	require.NotEqual(t, -1, idx)
+	require.Contains(t, obs.Conditions[idx].Message, "queue missing")
+	require.Nil(t, obs.Replica)
 
 	timeSettings := DefaultTierSettings()
 	timeSettings.Age = AgeSettings{Basis: AgeBasisPartitionTime, OlderThan: Duration{Duration: time.Hour}}
-	db4, mock4, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db4.Close()
-	expectMetadata(mock4, "ReplicatedMergeTree", "toYYYYMM(ts)", time.Now().UTC())
-	mock4.ExpectQuery("FROM system.columns").WithArgs("db", "tbl", "ts").WillReturnRows(sqlmock.NewRows([]string{"type"}).AddRow("DateTime('No/SuchZone')"))
-	obs, err = observer.ObserveTable(t.Context(), chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db4}, EffectiveWatch{Database: "db", Table: "tbl", Settings: &timeSettings})
-	require.NoError(t, err)
-	require.Equal(t, ConditionSeverityCritical, obs.Conditions[0].Severity)
-	require.NoError(t, mock4.ExpectationsWereMet())
+	for _, tt := range []struct {
+		name    string
+		fixture systemReadsFixture
+		message string
+	}{
+		{name: "unsupported zone", fixture: systemReadsFixture{columns: map[string]string{"ts": "DateTime('No/SuchZone')"}}, message: "unsupported timezone"},
+		{name: "missing column", fixture: systemReadsFixture{columns: map[string]string{"other": "DateTime"}}, message: "no rows"},
+		{name: "unreadable columns", fixture: systemReadsFixture{columnsErr: errors.New("columns unavailable")}, message: "columns unavailable"},
+	} {
+		tt.fixture.partitionKey = "toYYYYMM(ts)"
+		obs, err = observe(t, tt.fixture, timeSettings)
+		require.NoError(t, err, tt.name)
+		require.Equal(t, ConditionSeverityCritical, obs.Conditions[0].Severity, tt.name)
+		require.Contains(t, obs.Conditions[0].Message, tt.message, tt.name)
+	}
+}
+
+func TestApplyColumnTimezone(t *testing.T) {
+	t.Parallel()
+
+	layout := TableLayout{Database: "db", Table: "tbl", Basis: AgeBasisPartitionTime, AgeField: "ts"}
+	require.NoError(t, applyColumnTimezone(&layout, map[string]string{"ts": "DateTime('Asia/Tokyo')"}, nil))
+	require.Equal(t, "Asia/Tokyo", layout.TimeZone)
+
+	layout = TableLayout{Database: "db", Table: "tbl", Basis: AgeBasisPartitionTime, AgeField: "ts"}
+	require.NoError(t, applyColumnTimezone(&layout, map[string]string{"ts": "DateTime"}, nil))
+	require.Empty(t, layout.TimeZone)
+
+	// A timezone in the settings wins, so the column is never consulted.
+	layout = TableLayout{Basis: AgeBasisPartitionTime, AgeField: "ts", TimeZone: "UTC"}
+	require.NoError(t, applyColumnTimezone(&layout, nil, errors.New("unused")))
+
+	require.Equal(t, "UTC", parseColumnTimezone("DateTime64(3, 'UTC')"))
+	require.Empty(t, parseColumnTimezone("DateTime"))
+	require.Empty(t, parseColumnTimezone("DateTime('unterminated)"))
 }
 
 func TestSQLObserverStoragePolicyBranches(t *testing.T) {
 	t.Parallel()
 
-	observer := NewSQLObserver(time.Second)
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
 	obs := TableObservation{Settings: frontierSettings(), StoragePolicy: "policy", Node: chclient.Node{ID: "n1"}, Database: "db", Table: "tbl"}
-	mock.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}))
-	require.ErrorContains(t, observer.collectStoragePolicy(t.Context(), db, &obs), "was not observed")
+	require.ErrorContains(t, applyStoragePolicy(&obs, nil, nil), "was not observed")
+	require.ErrorContains(t, applyStoragePolicy(&obs, nil, errors.New("policies down")), "policies down")
 
-	db2, mock2, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db2.Close()
 	obs = TableObservation{Settings: frontierSettings(), StoragePolicy: "policy", Node: chclient.Node{ID: "n1"}, Database: "db", Table: "tbl"}
-	mock2.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).AddRow("policy", "hot", uint64(1), "default", 0.0))
-	require.NoError(t, observer.collectStoragePolicy(t.Context(), db2, &obs))
+	require.NoError(t, applyStoragePolicy(&obs, []StorageVolume{{Policy: "policy", Volume: "hot", Priority: 1, Disks: []string{"default"}}}, nil))
 	require.False(t, obs.TargetDiskFound)
 	require.Equal(t, "target_disk_missing", obs.Conditions[0].Code)
 
-	db3, mock3, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db3.Close()
 	settings := frontierSettings()
 	settings.HotVolume = "explicit"
 	obs = TableObservation{Settings: settings, StoragePolicy: "policy", Node: chclient.Node{ID: "n1"}, Database: "db", Table: "tbl"}
-	mock3.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).AddRow("policy", "cold", uint64(1), "s3_cache", 0.0))
-	require.NoError(t, observer.collectStoragePolicy(t.Context(), db3, &obs))
+	require.NoError(t, applyStoragePolicy(&obs, []StorageVolume{{Policy: "policy", Volume: "cold", Priority: 1, Disks: []string{"s3_cache"}}}, nil))
 	require.Equal(t, "explicit", obs.HotVolume)
 }
 
@@ -173,7 +207,7 @@ func TestSQLObserverRefreshPartition(t *testing.T) {
 	db2, mock2, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db2.Close()
-	mock2.ExpectQuery("FROM system.parts").WillReturnRows(sqlmock.NewRows([]string{"partition", "partition_id", "name", "hash_of_all_files", "disk_name", "rows", "bytes_on_disk", "modification_time"}))
+	mock2.ExpectQuery("FROM system.parts").WillReturnRows(partRows())
 	_, err = observer.RefreshPartition(t.Context(), chclient.Client{DB: db2}, table, "missing")
 	require.ErrorIs(t, err, sql.ErrNoRows)
 }
@@ -184,23 +218,126 @@ func expectObserveSuccess(mock sqlmock.Sqlmock, now time.Time, mergingPartitionI
 }
 
 // expectObserveTable expects one observation's queries after its part_log
-// evidence.
+// evidence: the node's system reads for db.tbl, then its frontier heads.
 func expectObserveTable(mock sqlmock.Sqlmock, now time.Time, mergingPartitionIDs ...string) {
-	expectMetadata(mock, "ReplicatedMergeTree", "(network_id, intDiv(block_number, 100))", now)
-	mock.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).
-		AddRow("policy", "hot", uint64(1), "default", 1.0).
-		AddRow("policy", "cold", uint64(2), "s3_cache", 0.0))
-	mock.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
-	mock.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}))
-	mock.ExpectQuery("FROM system.mutations").WillReturnRows(sqlmock.NewRows([]string{"mutation_id", "command", "is_done", "parts_to_do", "parts_to_do_names_csv", "latest_failed_part", "latest_fail_reason"}))
-	mergeRows := sqlmock.NewRows([]string{"partition_id"})
-	for _, partitionID := range mergingPartitionIDs {
-		mergeRows.AddRow(partitionID)
-	}
-	mock.ExpectQuery("FROM system.merges").WillReturnRows(mergeRows)
-	expectParts(mock, now)
+	expectSystemReads(mock, systemReadsFixture{now: now, merging: mergingPartitionIDs})
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT _partition_id AS partition_id, toString(`network_id`) AS group_key")).WithArgs("pid").
 		WillReturnRows(sqlmock.NewRows([]string{"partition_id", "group_key", "head"}).AddRow("pid", "mainnet", int64(350)))
+}
+
+// systemReadsFixture describes one node read of db.tbl. A set error fails
+// that query; a failed tables, clock or parts query ends the read there.
+type systemReadsFixture struct {
+	// tables defaults to tbl, all in database db.
+	tables       []string
+	now          time.Time
+	engine       string
+	partitionKey string
+	columns      map[string]string
+	merging      []string
+	tablesErr    error
+	columnsErr   error
+	policiesErr  error
+	clockErr     error
+	replicasErr  error
+	queueErr     error
+	mutationsErr error
+	mergesErr    error
+	partsErr     error
+}
+
+func expectSystemReads(mock sqlmock.Sqlmock, f systemReadsFixture) {
+	expectSystemMetadata(mock, f)
+	if f.tablesErr != nil {
+		return
+	}
+	expectSystemLiveState(mock, f)
+}
+
+func expectSystemMetadata(mock sqlmock.Sqlmock, f systemReadsFixture) {
+	if f.engine == "" {
+		f.engine = "ReplicatedMergeTree"
+	}
+	if f.partitionKey == "" {
+		f.partitionKey = "(network_id, intDiv(block_number, 100))"
+	}
+	if f.tablesErr != nil {
+		mock.ExpectQuery("FROM system.tables").WillReturnError(f.tablesErr)
+		return
+	}
+	tables := sqlmock.NewRows([]string{"database", "name", "uuid", "engine", "storage_policy", "partition_key", "is_replicated"})
+	for _, table := range f.tableNames() {
+		tables.AddRow("db", table, "uuid", f.engine, "policy", f.partitionKey, uint8(1))
+	}
+	mock.ExpectQuery("FROM system.tables").WillReturnRows(tables)
+	if f.columnsErr != nil {
+		mock.ExpectQuery("FROM system.columns").WillReturnError(f.columnsErr)
+	} else {
+		columns := sqlmock.NewRows([]string{"database", "table", "name", "type"})
+		for name, columnType := range f.columns {
+			columns.AddRow("db", "tbl", name, columnType)
+		}
+		mock.ExpectQuery("FROM system.columns").WillReturnRows(columns)
+	}
+	if f.policiesErr != nil {
+		mock.ExpectQuery("FROM system.storage_policies").WillReturnError(f.policiesErr)
+	} else {
+		mock.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).
+			AddRow("policy", "hot", uint64(1), "default", 1.0).
+			AddRow("policy", "cold", uint64(2), "s3_cache", 0.0))
+	}
+}
+
+func expectSystemLiveState(mock sqlmock.Sqlmock, f systemReadsFixture) {
+	if f.clockErr != nil {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), version()")).WillReturnError(f.clockErr)
+		return
+	}
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), version()")).WillReturnRows(sqlmock.NewRows([]string{"now", "version"}).AddRow(f.now, "26.3.66.4"))
+	if f.replicasErr != nil {
+		mock.ExpectQuery("FROM system.replicas").WillReturnError(f.replicasErr)
+	} else {
+		replicas := sqlmock.NewRows([]string{"database", "table", "is_readonly", "is_session_expired", "queue_size", "absolute_delay"})
+		for _, table := range f.tableNames() {
+			replicas.AddRow("db", table, false, false, uint64(0), uint64(0))
+		}
+		mock.ExpectQuery("FROM system.replicas").WillReturnRows(replicas)
+	}
+	if f.queueErr != nil {
+		mock.ExpectQuery("FROM system.replication_queue").WillReturnError(f.queueErr)
+	} else {
+		mock.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"database", "table", "parts_to_merge_csv"}))
+	}
+	if f.mutationsErr != nil {
+		mock.ExpectQuery("FROM system.mutations").WillReturnError(f.mutationsErr)
+	} else {
+		mock.ExpectQuery("FROM system.mutations").WillReturnRows(mutationRows())
+	}
+	if f.mergesErr != nil {
+		mock.ExpectQuery("FROM system.merges").WillReturnError(f.mergesErr)
+	} else {
+		mergeRows := sqlmock.NewRows([]string{"database", "table", "partition_id"})
+		for _, partitionID := range f.merging {
+			mergeRows.AddRow("db", "tbl", partitionID)
+		}
+		mock.ExpectQuery("FROM system.merges").WillReturnRows(mergeRows)
+	}
+	if f.partsErr != nil {
+		mock.ExpectQuery("FROM system.parts").WillReturnError(f.partsErr)
+		return
+	}
+	expectParts(mock, f.now, f.tableNames()...)
+}
+
+func (f systemReadsFixture) tableNames() []string {
+	if len(f.tables) == 0 {
+		return []string{"tbl"}
+	}
+	return f.tables
+}
+
+func mutationRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"database", "table", "mutation_id", "command", "is_done", "parts_to_do", "parts_to_do_names_csv", "latest_failed_part", "latest_fail_reason"})
 }
 
 // expectEvidence expects one shared part_log evidence read holding a single
@@ -214,14 +351,22 @@ func evidenceRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"database", "table", "partition_id", "event_date", "latest_new_part", "latest_any", "min_event_time"})
 }
 
-func expectMetadata(mock sqlmock.Sqlmock, engine string, partitionKey string, now time.Time) {
-	mock.ExpectQuery("FROM system.tables").WillReturnRows(sqlmock.NewRows([]string{"uuid", "engine", "storage_policy", "partition_key", "is_replicated", "version", "server_time"}).AddRow("uuid", engine, "policy", partitionKey, uint8(1), "26.3.66.4", now))
+func partRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"database", "table", "partition", "partition_id", "name", "hash_of_all_files", "disk_name", "rows", "bytes_on_disk", "modification_time"})
 }
 
-func expectParts(mock sqlmock.Sqlmock, now time.Time) {
-	mock.ExpectQuery("FROM system.parts").WillReturnRows(sqlmock.NewRows([]string{"partition", "partition_id", "name", "hash_of_all_files", "disk_name", "rows", "bytes_on_disk", "modification_time"}).
-		AddRow("('mainnet',2)", "pid", "part-1", "hash-1", "default", uint64(10), uint64(100), now).
-		AddRow("('mainnet',2)", "pid", "part-2", "hash-2", "s3_cache", uint64(20), uint64(200), now.Add(time.Second)))
+// expectParts expects one system.parts read holding partition pid of each
+// table, db.tbl by default, on both disks.
+func expectParts(mock sqlmock.Sqlmock, now time.Time, tables ...string) {
+	if len(tables) == 0 {
+		tables = []string{"tbl"}
+	}
+	rows := partRows()
+	for _, table := range tables {
+		rows.AddRow("db", table, "('mainnet',2)", "pid", "part-1", "hash-1", "default", uint64(10), uint64(100), now).
+			AddRow("db", table, "('mainnet',2)", "pid", "part-2", "hash-2", "s3_cache", uint64(20), uint64(200), now.Add(time.Second))
+	}
+	mock.ExpectQuery("FROM system.parts").WillReturnRows(rows)
 }
 
 func frontierSettings() TierSettings {

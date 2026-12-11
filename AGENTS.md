@@ -83,16 +83,25 @@ make build WEB=1        # build the binary with the real UI embedded
   `ExceptionBeforeStart` even after it moved parts, so that type counts too.
   Keep one row per `query_id`, newest first, before any `LIMIT`.
 - A move still in flight has `MovePart` rows in `system.part_log` before
-  `query_log` has any row for its statement, so the foreign-mover guard skips
-  movoor's own in-flight parts. The guard's unit tests pin each of these
-  rules.
-- `system.part_log` and `system.query_log` sort by `(event_date, event_time)`
-  and carry minmax indexes on `event_time` and `event_time_microseconds`, so a
-  database/table filter prunes nothing. Bound every read by one of those
-  columns (`query_start_time_microseconds` has no index), and read part_log
-  evidence through the per-node shared read in `partlog_evidence.go`, never
-  once per watch: a per-watch scan of the lookback window cost production
-  hundreds of core-hours per hour.
+  `query_log` has any row for its statement, so the foreign-mover guard
+  exempts the partitions of movoor's own in-flight and recently ended legs,
+  and flushes both logs on every run: a skipped flush paused production on
+  movoor's own moves. The guard's unit tests pin each of these rules.
+- `system.part_log` and `system.query_log` sort by `(event_date, event_time)`,
+  so a database/table filter prunes nothing. Bound every read by `event_date`
+  and `event_time` (`partLogSinceBound`): the minmax indexes on `event_time`
+  and `event_time_microseconds` alone left production's guard reading all of
+  part_log on every run, and `query_start_time_microseconds` has no index.
+  Read part_log evidence through the per-node shared read in
+  `partlog_evidence.go` and the guard's MOVE statements through the per-node
+  incremental read in `move_statements.go`, never once per watch: a per-watch
+  scan of the lookback window cost production hundreds of core-hours per
+  hour.
+- Observations read `system.tables`, `columns`, `storage_policies`, `parts`,
+  `replicas`, `replication_queue`, `mutations` and `merges` through the
+  per-node batched read in `system_reads.go`. The executor's pre-flight
+  checks and the guard read per call, because safety depends on their
+  freshness.
 - Compare `*_microseconds` columns through `toDateTime64(?, 6)` with
   `dateTime64MicrosParam`; a source-scan test enforces it.
 - Movoor's own statements carry a `movoor-` query ID and a

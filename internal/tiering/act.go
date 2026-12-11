@@ -212,6 +212,11 @@ func (e *Executor) moveAttempt(ctx context.Context, client chclient.Client, tabl
 		}
 		span.End()
 	}()
+	if attempt > 0 {
+		if err = e.waitForMovesDrained(ctx, client, table, verdict.PartitionID, table.Settings.OptimizeStallAfter.Duration); err != nil {
+			return err
+		}
+	}
 	if err = e.checkTableIdentity(ctx, client, table); err != nil {
 		return err
 	}
@@ -367,6 +372,39 @@ func (e *Executor) waitForPartCount(ctx context.Context, client chclient.Client,
 		case <-deadline.C:
 			err = errors.New("optimize stalled before reaching target part count")
 			return err
+		case <-ticker.C:
+		}
+	}
+}
+
+// waitForMovesDrained waits until system.moves moves none of the
+// partition's parts. A retry re-issues MOVE, which ClickHouse rejects with
+// PART_IS_TEMPORARILY_LOCKED while the previous attempt's parts still move.
+func (e *Executor) waitForMovesDrained(ctx context.Context, client chclient.Client, table TableObservation, partitionID string, timeout time.Duration) error {
+	counter, ok := e.Observer.(interface {
+		CountPartitionMoves(ctx context.Context, client chclient.Client, table TableObservation, partitionID string) (uint64, error)
+	})
+	if !ok {
+		return nil
+	}
+	pollCtx := withoutQuerySpans(ctx)
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	ticker := time.NewTicker(e.pollInterval())
+	defer ticker.Stop()
+	for {
+		count, err := counter.CountPartitionMoves(pollCtx, client, table, partitionID)
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-deadline.C:
+			return fmt.Errorf("previous move attempt still moving %d parts of partition %s", count, partitionID)
 		case <-ticker.C:
 		}
 	}

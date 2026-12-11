@@ -19,17 +19,19 @@ import (
 const (
 	// partLogEvidenceOverlap re-reads this much part_log before the previous
 	// read on every incremental refresh. part_log rows become visible only
-	// when ClickHouse flushes the log (7.5s by default), and a flush that
-	// fails, for example on memory pressure or a full log disk, is retried
-	// later with the rows' original event_time. Every evidence aggregate is a
-	// max or a min, so reading an event twice changes nothing; on 26.3 two
+	// when ClickHouse flushes the log (7.5s by default), and a slow flush
+	// lands rows later still. A flush that fails is not retried: 26.3 drops
+	// that batch (SystemLog::flushImpl confirms it after logging the error),
+	// so no row lands hours after its event_time. Every evidence aggregate is
+	// a max or a min, so reading an event twice changes nothing; on 26.3 two
 	// hours of part_log for 160 tables reads about 1 MiB.
 	partLogEvidenceOverlap = 2 * time.Hour
 	// partLogEvidenceResync rebuilds a node's evidence from the full lookback
-	// window this often, so a row flushed later than the overlap is served
-	// within this long of landing, and partitions and tables that no longer
-	// exist are forgotten. A full read costs about one old per-table scan.
-	partLogEvidenceResync = time.Hour
+	// window this often, so partitions and tables that no longer exist are
+	// forgotten and a row that landed later than the overlap is picked up. A
+	// full read scans every retained day of part_log: about 5.6s and 478 GiB
+	// per host on production raw, so it runs daily rather than hourly.
+	partLogEvidenceResync = 24 * time.Hour
 	// partLogEvidenceResyncRetry delays the next attempt after a failed
 	// resync, which falls back to an incremental read meanwhile.
 	partLogEvidenceResyncRetry = 30 * time.Minute
