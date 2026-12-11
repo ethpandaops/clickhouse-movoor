@@ -203,12 +203,15 @@ func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
 				return obs
 			}
 
-			// The guard flushes query_log and part_log at most once per 500ms
-			// per observer, so each check uses a fresh one to see the move
-			// it follows.
+			// One guard observer reads query_log incrementally across the
+			// checks, as the controller's does. It flushes query_log and
+			// part_log at most once per 500ms per node, so each check waits
+			// that out to see the move it follows.
+			guardObserver := tiering.NewSQLObserver(10 * time.Second)
 			checkGuard := func(obs tiering.TableObservation, since time.Time) tiering.ForeignMoveObservation {
 				t.Helper()
-				guard, guardErr := tiering.NewSQLObserver(10*time.Second).ObserveForeignMovesSince(ctx, client, obs, "it-mine", boot, since)
+				time.Sleep(600 * time.Millisecond)
+				guard, guardErr := guardObserver.ObserveForeignMovesSince(ctx, client, obs, "it-mine", boot, since)
 				require.NoError(t, guardErr)
 				return guard
 			}
@@ -216,6 +219,33 @@ func TestForeignMoveGuardDevClickHouse2S2R(t *testing.T) {
 			obs := move("it-mine")
 			guard := checkGuard(obs, boot)
 			require.False(t, guard.DuplicateInstance, guard.Message)
+			require.False(t, guard.ForeignActivity, guard.Message)
+
+			// The async move's MovePart events land after its statement
+			// started. A scan between the two still attributes them to it,
+			// as it must for a move that runs for hours.
+			var moveStart time.Time
+			require.NoError(t, client.DB.QueryRowContext(ctx, `
+				SELECT max(query_start_time_microseconds)
+				FROM system.query_log
+				WHERE event_date >= today() - 1
+					AND query_kind = 'Alter'
+					AND startsWith(query_id, 'movoor-')
+					AND position(query, ?) > 0
+			`, table).Scan(&moveStart))
+			afterStart := moveStart.Add(time.Microsecond)
+			var laterMoveParts uint64
+			require.NoError(t, client.DB.QueryRowContext(ctx, `
+				SELECT count()
+				FROM system.part_log
+				WHERE event_date >= today() - 1
+					AND database = 'movoor_it'
+					AND table = ?
+					AND event_type = 'MovePart'
+					AND event_time_microseconds >= toDateTime64(?, 6)
+			`, table, afterStart.UTC().Format("2006-01-02 15:04:05.000000")).Scan(&laterMoveParts))
+			require.Positive(t, laterMoveParts)
+			guard = checkGuard(obs, afterStart)
 			require.False(t, guard.ForeignActivity, guard.Message)
 
 			var queryStarts, queryFinishes uint64

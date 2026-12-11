@@ -246,58 +246,52 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	defer db.Close()
 	mock.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).
 		AddRow("policy", "hot", uint64(1), "default", 0.0).RowError(0, errors.New("row bad")))
-	require.Error(t, observer.collectStoragePolicy(t.Context(), db, &TableObservation{StoragePolicy: "policy", Settings: frontierSettings()}))
+	_, err = queryStoragePolicies(t.Context(), db)
+	require.Error(t, err)
 
 	db1b, mock1b, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db1b.Close()
 	mock1b.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).
 		AddRow("policy", "hot", "bad", "default", 0.0))
-	require.Error(t, observer.collectStoragePolicy(t.Context(), db1b, &TableObservation{StoragePolicy: "policy", Settings: frontierSettings()}))
+	_, err = queryStoragePolicies(t.Context(), db1b)
+	require.Error(t, err)
 
-	db4, mock4, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db4.Close()
-	mock4.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
-	mock4.ExpectQuery("FROM system.replication_queue").WillReturnError(errors.New("queue missing"))
-	// Any failed replication_queue read makes replica health unreadable: a
-	// partial queue could hide the merge replicaGate looks for.
-	replica, err := observer.collectReplica(t.Context(), db4, "db", "tbl")
-	require.ErrorContains(t, err, "queue missing")
-	require.Nil(t, replica)
-
+	keys := []tableKey{{database: "db", table: "tbl"}}
 	db5, mock5, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db5.Close()
-	mock5.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
-	mock5.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}).AddRow("p1").RowError(0, errors.New("queue row")))
-	replica, err = observer.collectReplica(t.Context(), db5, "db", "tbl")
+	mock5.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"database", "table", "parts_to_merge_csv"}).AddRow("db", "tbl", "p1").RowError(0, errors.New("queue row")))
+	_, err = queryMergeQueue(t.Context(), db5, keys)
 	require.ErrorContains(t, err, "queue row")
-	require.Nil(t, replica)
 
 	db5scan, mock5scan, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db5scan.Close()
-	mock5scan.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
-	mock5scan.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv", "extra"}).AddRow("p1", "extra"))
-	replica, err = observer.collectReplica(t.Context(), db5scan, "db", "tbl")
-	require.ErrorContains(t, err, "read replication queue")
-	require.Nil(t, replica)
+	mock5scan.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"database", "table", "parts_to_merge_csv", "extra"}).AddRow("db", "tbl", "p1", "extra"))
+	_, err = queryMergeQueue(t.Context(), db5scan, keys)
+	require.Error(t, err)
 
 	db5b, mock5b, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db5b.Close()
-	mock5b.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
-	mock5b.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}).AddRow("p1,p2"))
-	replica, err = observer.collectReplica(t.Context(), db5b, "db", "tbl")
+	mock5b.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"database", "table", "parts_to_merge_csv"}).AddRow("db", "tbl", "p1,p2").AddRow("db", "tbl", "p3"))
+	queue, err := queryMergeQueue(t.Context(), db5b, keys)
 	require.NoError(t, err)
-	require.Equal(t, []string{"p1", "p2"}, replica.MergeQueue)
+	require.Equal(t, []string{"p1", "p2", "p3"}, queue[keys[0]])
+
+	db5replicas, mock5replicas, err := sqlmock.New()
+	require.NoError(t, err)
+	defer db5replicas.Close()
+	mock5replicas.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"database", "table", "is_readonly"}).AddRow("db", "tbl", false))
+	_, err = queryReplicas(t.Context(), db5replicas, keys)
+	require.Error(t, err)
 
 	db6, mock6, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db6.Close()
-	mock6.ExpectQuery("FROM system.mutations").WillReturnRows(sqlmock.NewRows([]string{"mutation_id", "command", "is_done", "parts_to_do", "parts_to_do_names_csv", "latest_failed_part", "latest_fail_reason"}).
-		AddRow("m1", "DELETE", false, uint64(1), "part", "failed", "reason"))
+	mock6.ExpectQuery("FROM system.mutations").WillReturnRows(mutationRows().
+		AddRow("db", "tbl", "m1", "DELETE", false, uint64(1), "part", "failed", "reason"))
 	mutations, err := observer.collectMutations(t.Context(), db6, "db", "tbl")
 	require.NoError(t, err)
 	require.Equal(t, "m1", mutations[0].MutationID)
@@ -305,24 +299,24 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	db7, mock7, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db7.Close()
-	mock7.ExpectQuery("FROM system.mutations").WillReturnRows(sqlmock.NewRows([]string{"mutation_id", "command", "is_done", "parts_to_do", "parts_to_do_names_csv", "latest_failed_part", "latest_fail_reason"}).
-		AddRow("m1", "DELETE", false, uint64(1), "part", "failed", "reason").RowError(0, errors.New("mutation row")))
+	mock7.ExpectQuery("FROM system.mutations").WillReturnRows(mutationRows().
+		AddRow("db", "tbl", "m1", "DELETE", false, uint64(1), "part", "failed", "reason").RowError(0, errors.New("mutation row")))
 	_, err = observer.collectMutations(t.Context(), db7, "db", "tbl")
 	require.Error(t, err)
 
 	db7scan, mock7scan, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db7scan.Close()
-	mock7scan.ExpectQuery("FROM system.mutations").WillReturnRows(sqlmock.NewRows([]string{"mutation_id", "command", "is_done", "parts_to_do", "parts_to_do_names_csv", "latest_failed_part", "latest_fail_reason"}).
-		AddRow("m1", "DELETE", false, "bad", "part", "failed", "reason"))
+	mock7scan.ExpectQuery("FROM system.mutations").WillReturnRows(mutationRows().
+		AddRow("db", "tbl", "m1", "DELETE", false, "bad", "part", "failed", "reason"))
 	_, err = observer.collectMutations(t.Context(), db7scan, "db", "tbl")
 	require.Error(t, err)
 
 	db8, mock8, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db8.Close()
-	mock8.ExpectQuery("FROM system.parts").WillReturnRows(sqlmock.NewRows([]string{"partition", "partition_id", "name", "hash_of_all_files", "disk_name", "rows", "bytes_on_disk", "modification_time"}).
-		AddRow("bad", "pid", "name", "hash", "default", uint64(1), uint64(1), time.Now()).RowError(0, errors.New("part row")))
+	mock8.ExpectQuery("FROM system.parts").WillReturnRows(partRows().
+		AddRow("db", "tbl", "bad", "pid", "name", "hash", "default", uint64(1), uint64(1), time.Now()).RowError(0, errors.New("part row")))
 	_, err = observer.collectPartitionRollup(t.Context(), db8, TableObservation{Database: "db", Table: "tbl", Layout: TableLayout{Basis: AgeBasisFrontier, FrontierDivisor: 100}})
 	require.Error(t, err)
 
@@ -330,9 +324,9 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	require.NoError(t, err)
 	defer db9.Close()
 	now := time.Now()
-	mock9.ExpectQuery("FROM system.parts").WillReturnRows(sqlmock.NewRows([]string{"partition", "partition_id", "name", "hash_of_all_files", "disk_name", "rows", "bytes_on_disk", "modification_time"}).
-		AddRow("1", "pid", "p1", "h1", "default", uint64(1), uint64(1), now).
-		AddRow("1", "pid", "p2", "h2", "default", uint64(1), uint64(1), now))
+	mock9.ExpectQuery("FROM system.parts").WillReturnRows(partRows().
+		AddRow("db", "tbl", "1", "pid", "p1", "h1", "default", uint64(1), uint64(1), now).
+		AddRow("db", "tbl", "1", "pid", "p2", "h2", "default", uint64(1), uint64(1), now))
 	parts, err := observer.collectPartitionRollup(t.Context(), db9, TableObservation{Database: "db", Table: "tbl", Layout: TableLayout{Basis: AgeBasisFrontier, FrontierDivisor: 100}})
 	require.NoError(t, err)
 	require.Equal(t, uint64(2), parts[0].Disks[0].Parts)
@@ -356,8 +350,8 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	db11, mock11, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db11.Close()
-	mock11.ExpectQuery("FROM system.parts").WillReturnRows(sqlmock.NewRows([]string{"partition", "partition_id", "name", "hash_of_all_files", "disk_name", "rows", "bytes_on_disk", "modification_time"}).
-		AddRow("1", "pid", "p1", "h1", "default", "bad", uint64(1), now))
+	mock11.ExpectQuery("FROM system.parts").WillReturnRows(partRows().
+		AddRow("db", "tbl", "1", "pid", "p1", "h1", "default", "bad", uint64(1), now))
 	_, err = observer.collectPartitionRollup(t.Context(), db11, TableObservation{Database: "db", Table: "tbl", Layout: TableLayout{Basis: AgeBasisFrontier, FrontierDivisor: 100}})
 	require.Error(t, err)
 
@@ -365,7 +359,7 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	require.NoError(t, err)
 	defer db12.Close()
 	since := time.Date(2026, 6, 1, 0, 0, 0, 123456000, time.UTC)
-	mock12.ExpectQuery("FROM system.part_log").WithArgs("db", "tbl", "pid", dateTime64MicrosParam(since)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(uint64(3)))
+	mock12.ExpectQuery("FROM system.part_log").WithArgs(dateTime64MicrosParam(since), "db", "tbl", "pid").WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(uint64(3)))
 	count, err := observer.CountInsertsSince(t.Context(), chclient.Client{DB: db12}, TableObservation{Database: "db", Table: "tbl"}, "pid", since)
 	require.NoError(t, err)
 	require.Equal(t, uint64(3), count)
@@ -373,7 +367,7 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	db13, mock13, err := sqlmock.New()
 	require.NoError(t, err)
 	defer db13.Close()
-	mock13.ExpectQuery("FROM system.part_log").WithArgs("db", "tbl", "pid", dateTime64MicrosParam(since)).WillReturnError(errors.New("part_log down"))
+	mock13.ExpectQuery("FROM system.part_log").WithArgs(dateTime64MicrosParam(since), "db", "tbl", "pid").WillReturnError(errors.New("part_log down"))
 	_, err = observer.CountInsertsSince(t.Context(), chclient.Client{DB: db13}, TableObservation{Database: "db", Table: "tbl"}, "pid", since)
 	require.ErrorContains(t, err, "count fresh inserts")
 
@@ -391,8 +385,8 @@ func TestObserverEdgeCoverage(t *testing.T) {
 	require.NoError(t, err)
 	defer db15.Close()
 	mock15.ExpectQuery("FROM system.merges").
-		WillReturnRows(sqlmock.NewRows([]string{"partition_id"}).AddRow(nil))
-	_, err = observer.collectRunningMerges(t.Context(), db15, "db", "tbl")
+		WillReturnRows(sqlmock.NewRows([]string{"database", "table", "partition_id"}).AddRow("db", "tbl", nil))
+	_, err = queryRunningMerges(t.Context(), db15, keys)
 	require.Error(t, err)
 
 	// Watches without settings are skipped, leaving nothing to seed — the

@@ -14,8 +14,9 @@ import (
 )
 
 // One reconcile cycle observes every watch on a node; the part_log evidence
-// for all of them must come from a single read, not one scan per watch.
-func TestObserveTableSharesOnePartLogReadAcrossWatches(t *testing.T) {
+// and system-table state for all of them must come from a single read each,
+// not one per watch.
+func TestObserveTableSharesNodeReadsAcrossWatches(t *testing.T) {
 	t.Parallel()
 
 	db, mock, err := sqlmock.New()
@@ -35,12 +36,15 @@ func TestObserveTableSharesOnePartLogReadAcrossWatches(t *testing.T) {
 		rows.AddRow("db", table, "pid", civilDate(inserted), inserted, inserted, inserted)
 	}
 	mock.ExpectQuery(regexp.QuoteMeta("(database, table) IN ((?, ?), (?, ?), (?, ?))")).WillReturnRows(rows)
-	for range tables {
-		expectObserveTable(mock, now)
+	expectSystemReads(mock, systemReadsFixture{tables: tables, now: now})
+	for _, table := range tables {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT _partition_id AS partition_id, toString(`network_id`) AS group_key, max(`block_number`) AS head FROM `db`.`" + table + "`")).WithArgs("pid").
+			WillReturnRows(sqlmock.NewRows([]string{"partition_id", "group_key", "head"}).AddRow("pid", "mainnet", int64(350)))
 	}
 
 	observer := NewSQLObserver(time.Second)
 	observer.sharePartLogEvidence(watches, time.Hour)
+	observer.shareSystemReads(watches, time.Hour)
 	client := chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db}
 	for i, watch := range watches {
 		obs, observeErr := observer.ObserveTable(t.Context(), client, watch)

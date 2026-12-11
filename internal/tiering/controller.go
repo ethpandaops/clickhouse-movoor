@@ -88,9 +88,11 @@ func New(log *slog.Logger, clients []chclient.Client, cfg ControllerConfig) *con
 	if interval <= 0 {
 		interval = DefaultInterval
 	}
-	// Reconcile loops are not phase-aligned, so a node's shared part_log read
-	// serves every loop that observes within half an interval of it.
+	// Reconcile loops are not phase-aligned, so a node's shared part_log and
+	// system-table reads serve every loop that observes within half an
+	// interval of them.
 	observer.sharePartLogEvidence(cfg.Watches, interval/2)
+	observer.shareSystemReads(cfg.Watches, interval/2)
 	instanceID := cfg.InstanceID
 	if instanceID == "" {
 		instanceID = "default"
@@ -271,6 +273,14 @@ func (c *controller) watch(database string, table string) (EffectiveWatch, bool)
 		}
 	}
 	return EffectiveWatch{}, false
+}
+
+// invalidateObservations makes the node's next observation read ClickHouse
+// rather than a shared read taken before a leg changed the node.
+func (c *controller) invalidateObservations(nodeID string) {
+	if invalidator, ok := c.observer.(interface{ invalidateNode(nodeID string) }); ok {
+		invalidator.invalidateNode(nodeID)
+	}
 }
 
 func (c *controller) instanceID() string {

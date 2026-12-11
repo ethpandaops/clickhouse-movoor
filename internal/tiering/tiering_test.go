@@ -450,11 +450,13 @@ func TestControllerDispatchBranches(t *testing.T) {
 	cfg.Safety.DiffBreaker.MaxPartitions = 10
 	cfg.Safety.DiffBreaker.MaxTableFraction = 1
 	calls := make(chan Verdict, 2)
+	invalidated := make(chan string, 2)
 	c := &controller{
 		log:          slog.New(slog.DiscardHandler),
 		cfg:          ControllerConfig{Tiering: cfg},
 		store:        NewStore(10),
 		inFlight:     make(map[string]InFlightLeg),
+		observer:     invalidatingObserver{invalidated: invalidated},
 		executor:     fakeActuator{calls: calls},
 		instrumenter: noopInstrumenter{},
 	}
@@ -482,6 +484,19 @@ func TestControllerDispatchBranches(t *testing.T) {
 	c.wg.Wait()
 	require.Equal(t, "p1", (<-calls).PartitionID)
 	require.Empty(t, calls)
+	// The leg changed the node, so the observation that chains the next leg
+	// must not be served from a read taken before it.
+	require.Equal(t, "n1", <-invalidated)
+	require.Empty(t, invalidated)
+}
+
+type invalidatingObserver struct {
+	fakeTableObserver
+	invalidated chan string
+}
+
+func (o invalidatingObserver) invalidateNode(nodeID string) {
+	o.invalidated <- nodeID
 }
 
 func TestControllerFinishTrainingWheels(t *testing.T) {

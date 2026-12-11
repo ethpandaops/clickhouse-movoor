@@ -40,6 +40,7 @@ func (c *controller) dispatch(ctx context.Context, client chclient.Client, table
 		moves++
 		c.wg.Go(func() {
 			entry := c.executor.Apply(ctx, client, table, verdict)
+			c.invalidateObservations(verdict.NodeID)
 			c.finish(verdict, entry)
 			if entry.Outcome == "success" {
 				c.kickReconcile(verdict.NodeID, verdict.Database, verdict.Table)

@@ -56,6 +56,7 @@ func (c *controller) Apply(ctx context.Context, nodeID string, database string, 
 	if err := CheckToken(planned, stateToken); err != nil {
 		return HistoryEntry{}, err
 	}
+	c.invalidateObservations(nodeID)
 	tableObs, err := c.observeTable(ctx, client, watch)
 	if err != nil {
 		return HistoryEntry{}, err
@@ -92,6 +93,7 @@ func (c *controller) Apply(ctx context.Context, nodeID string, database string, 
 		legCtx := trace.ContextWithSpanContext(c.legContext(), trace.SpanContextFromContext(ctx))
 		c.wg.Go(func() {
 			result := c.executor.Apply(legCtx, client, tableObs, verdict)
+			c.invalidateObservations(nodeID)
 			c.unmarkSupervised(verdict)
 			if result.Outcome != "success" {
 				c.markStalled(verdict, result)
