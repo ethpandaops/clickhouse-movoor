@@ -102,7 +102,6 @@ func TestSQLObserverObserveWarningsAndErrors(t *testing.T) {
 	mock3.ExpectQuery("FROM system.part_log").WillReturnError(errors.New("partlog failed"))
 	expectMetadata(mock3, "ReplicatedMergeTree", "(network_id, intDiv(block_number, 100))", time.Now().UTC())
 	mock3.ExpectQuery("FROM system.storage_policies").WillReturnError(errors.New("storage failed"))
-	mock3.ExpectQuery("SELECT toString").WillReturnError(errors.New("heads failed"))
 	mock3.ExpectQuery("FROM system.replicas").WillReturnError(errors.New("replica failed"))
 	mock3.ExpectQuery("FROM system.mutations").WillReturnError(errors.New("mutations failed"))
 	mock3.ExpectQuery("FROM system.parts").WillReturnError(errors.New("parts failed"))
@@ -188,7 +187,6 @@ func expectObserveTable(mock sqlmock.Sqlmock, now time.Time, mergingPartitionIDs
 	mock.ExpectQuery("FROM system.storage_policies").WillReturnRows(sqlmock.NewRows([]string{"policy_name", "volume_name", "volume_priority", "disks_csv", "move_factor"}).
 		AddRow("policy", "hot", uint64(1), "default", 1.0).
 		AddRow("policy", "cold", uint64(2), "s3_cache", 0.0))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT toString(`network_id`) AS group_key")).WillReturnRows(sqlmock.NewRows([]string{"group_key", "head"}).AddRow("mainnet", int64(350)))
 	mock.ExpectQuery("FROM system.replicas").WillReturnRows(sqlmock.NewRows([]string{"is_readonly", "is_session_expired", "queue_size", "absolute_delay"}).AddRow(false, false, uint64(0), uint64(0)))
 	mock.ExpectQuery("FROM system.replication_queue").WillReturnRows(sqlmock.NewRows([]string{"parts_to_merge_csv"}))
 	mock.ExpectQuery("FROM system.mutations").WillReturnRows(sqlmock.NewRows([]string{"mutation_id", "command", "is_done", "parts_to_do", "parts_to_do_names_csv", "latest_failed_part", "latest_fail_reason"}))
@@ -198,6 +196,8 @@ func expectObserveTable(mock sqlmock.Sqlmock, now time.Time, mergingPartitionIDs
 	}
 	mock.ExpectQuery("FROM system.merges").WillReturnRows(mergeRows)
 	expectParts(mock, now)
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT _partition_id AS partition_id, toString(`network_id`) AS group_key")).WithArgs("pid").
+		WillReturnRows(sqlmock.NewRows([]string{"partition_id", "group_key", "head"}).AddRow("pid", "mainnet", int64(350)))
 }
 
 // expectEvidence expects one shared part_log evidence read holding a single
@@ -229,4 +229,127 @@ func frontierSettings() TierSettings {
 
 func ptrSettings(settings TierSettings) *TierSettings {
 	return &settings
+}
+
+// The head read is the one table scan movoor repeats every cycle, so every
+// query it issues must be bounded to known partitions: a whole-table max()
+// cost production hundreds of billions of rows per hour.
+func TestCollectFrontierHeadsReadsOnlyNewestBuckets(t *testing.T) {
+	t.Parallel()
+
+	layout := TableLayout{Database: "db", Table: "tbl", Basis: AgeBasisFrontier, AgeField: "block_number", GroupColumns: []string{"network_id"}, Generation: "g"}
+	selectHeads := "SELECT _partition_id AS partition_id, toString(`network_id`) AS group_key, max(`block_number`) AS head FROM `db`.`tbl` WHERE "
+	groupBy := " GROUP BY partition_id, group_key"
+	partitions := []PartitionObservation{
+		{Partition: "('mainnet',3)", PartitionID: "m3", Rows: 5},
+		{Partition: "('mainnet',5)", PartitionID: "m5", Rows: 5},
+		{Partition: "('mainnet',6)", PartitionID: "m6", Rows: 0},
+		{Partition: "('sepolia',1)", PartitionID: "s1", Rows: 5},
+	}
+	headRows := func() *sqlmock.Rows { return sqlmock.NewRows([]string{"partition_id", "group_key", "head"}) }
+	observer := NewSQLObserver(time.Second)
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+
+	// First read on a node: each group's newest non-empty bucket, unbounded within it.
+	mock.ExpectQuery(selectHeads+"_partition_id = ?"+groupBy+" UNION ALL "+selectHeads+"_partition_id = ?"+groupBy).
+		WithArgs("m5", "s1").
+		WillReturnRows(headRows().AddRow("m5", "mainnet", int64(540)).AddRow("s1", "sepolia", int64(120)))
+	heads, err := observer.collectFrontierHeads(t.Context(), db, "n1", layout, partitions)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"mainnet": 540, "sepolia": 120}, heads)
+
+	// Later reads start at the last head.
+	bounded := selectHeads + "_partition_id = ? AND `block_number` >= ?" + groupBy
+	mock.ExpectQuery(bounded+" UNION ALL "+bounded).
+		WithArgs("m5", int64(540), "s1", int64(120)).
+		WillReturnRows(headRows().AddRow("m5", "mainnet", int64(560)).AddRow("s1", "sepolia", int64(120)))
+	heads, err = observer.collectFrontierHeads(t.Context(), db, "n1", layout, partitions)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"mainnet": 560, "sepolia": 120}, heads)
+
+	// mainnet's newest bucket was dropped, so its head went backwards: the
+	// bounded read misses it, and only mainnet is read again, unbounded.
+	dropped := []PartitionObservation{partitions[0], partitions[3]}
+	mock.ExpectQuery(bounded+" UNION ALL "+bounded).
+		WithArgs("m3", int64(560), "s1", int64(120)).
+		WillReturnRows(headRows().AddRow("s1", "sepolia", int64(130)))
+	mock.ExpectQuery(selectHeads + "_partition_id IN (?)" + groupBy).
+		WithArgs("m3").
+		WillReturnRows(headRows().AddRow("m3", "mainnet", int64(399)))
+	heads, err = observer.collectFrontierHeads(t.Context(), db, "n1", layout, dropped)
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"mainnet": 399, "sepolia": 130}, heads)
+
+	// The regressed head bounds the next read.
+	mock.ExpectQuery(bounded+" UNION ALL "+bounded).
+		WithArgs("m3", int64(399), "s1", int64(130)).
+		WillReturnRows(headRows().AddRow("m3", "mainnet", int64(399)).AddRow("s1", "sepolia", int64(130)))
+	_, err = observer.collectFrontierHeads(t.Context(), db, "n1", layout, dropped)
+	require.NoError(t, err)
+
+	// Heads are remembered per node: another node starts unbounded again.
+	mock.ExpectQuery(selectHeads + "_partition_id = ?" + groupBy).
+		WithArgs("s1").
+		WillReturnRows(headRows().AddRow("s1", "sepolia", int64(130)))
+	heads, err = observer.collectFrontierHeads(t.Context(), db, "n2", layout, partitions[3:])
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"sepolia": 130}, heads)
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestCollectFrontierHeadsGroupKeys(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		groups    []string
+		partition string
+		groupExpr string
+		groupKey  string
+	}{
+		{name: "no group columns", partition: "5", groupExpr: "''"},
+		{name: "one group column", groups: []string{"chain_id"}, partition: "(1,5)", groupExpr: "toString(`chain_id`)", groupKey: "1"},
+		{name: "two group columns", groups: []string{"network_id", "expiry_policy"}, partition: "('mainnet','30d',5)", groupExpr: "concat(toString(`network_id`), '\\x00', toString(`expiry_policy`))", groupKey: "mainnet\x0030d"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+			require.NoError(t, err)
+			defer db.Close()
+			layout := TableLayout{Database: "db", Table: "tbl", Basis: AgeBasisFrontier, AgeField: "block_number", GroupColumns: tt.groups}
+			mock.ExpectQuery("SELECT _partition_id AS partition_id, " + tt.groupExpr + " AS group_key, max(`block_number`) AS head FROM `db`.`tbl` WHERE _partition_id = ? GROUP BY partition_id, group_key").
+				WithArgs("p5").
+				WillReturnRows(sqlmock.NewRows([]string{"partition_id", "group_key", "head"}).AddRow("p5", tt.groupKey, int64(510)))
+			heads, err := NewSQLObserver(time.Second).collectFrontierHeads(t.Context(), db, "n1", layout, []PartitionObservation{{Partition: tt.partition, PartitionID: "p5", Rows: 1}})
+			require.NoError(t, err)
+			require.Equal(t, map[string]int64{tt.groupKey: 510}, heads)
+			require.NoError(t, mock.ExpectationsWereMet())
+		})
+	}
+}
+
+func TestCollectFrontierHeadsFallsBackToWholeTable(t *testing.T) {
+	t.Parallel()
+
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
+	require.NoError(t, err)
+	defer db.Close()
+	layout := TableLayout{Database: "db", Table: "tbl", Basis: AgeBasisFrontier, AgeField: "block_number", GroupColumns: []string{"network_id"}}
+	// A partition value the layout cannot parse leaves no bucket to bound by.
+	mock.ExpectQuery("SELECT _partition_id AS partition_id, toString(`network_id`) AS group_key, max(`block_number`) AS head FROM `db`.`tbl` GROUP BY partition_id, group_key").
+		WillReturnRows(sqlmock.NewRows([]string{"partition_id", "group_key", "head"}).
+			AddRow("a", "mainnet", int64(-7)).AddRow("b", "mainnet", int64(-3)))
+	heads, err := NewSQLObserver(time.Second).collectFrontierHeads(t.Context(), db, "n1", layout, []PartitionObservation{{Partition: "garbage", PartitionID: "a", Rows: 1}})
+	require.NoError(t, err)
+	require.Equal(t, map[string]int64{"mainnet": -3}, heads)
+
+	mock.ExpectQuery("SELECT _partition_id AS partition_id, toString(`network_id`) AS group_key, max(`block_number`) AS head FROM `db`.`tbl` WHERE _partition_id = ? GROUP BY partition_id, group_key").
+		WillReturnRows(sqlmock.NewRows([]string{"partition_id", "group_key", "head"}).AddRow("p", "mainnet", "not-int"))
+	_, err = NewSQLObserver(time.Second).collectFrontierHeads(t.Context(), db, "n1", layout, []PartitionObservation{{Partition: "('mainnet',1)", PartitionID: "p", Rows: 1}})
+	require.Error(t, err)
+	require.NoError(t, mock.ExpectationsWereMet())
 }
