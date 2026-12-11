@@ -70,7 +70,7 @@ func TestPartLogEvidenceDevClickHouse2S2R(t *testing.T) {
 	var started time.Time
 	require.NoError(t, client.DB.QueryRowContext(ctx, "SELECT now()").Scan(&started))
 	observer := NewSQLObserver(10 * time.Second)
-	observer.SharePartLogEvidence(watches, time.Hour)
+	observer.sharePartLogEvidence(watches, time.Hour)
 	for _, watch := range watches {
 		requireEvidenceMatchesPerTableScan(ctx, t, observer, client, watch)
 	}

@@ -90,7 +90,7 @@ func New(log *slog.Logger, clients []chclient.Client, cfg ControllerConfig) *con
 	}
 	// Reconcile loops are not phase-aligned, so a node's shared part_log read
 	// serves every loop that observes within half an interval of it.
-	observer.SharePartLogEvidence(cfg.Watches, interval/2)
+	observer.sharePartLogEvidence(cfg.Watches, interval/2)
 	instanceID := cfg.InstanceID
 	if instanceID == "" {
 		instanceID = "default"

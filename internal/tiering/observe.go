@@ -147,10 +147,10 @@ func NewSQLObserver(queryTimeout time.Duration) *SQLObserver {
 	return &SQLObserver{QueryTimeout: queryTimeout}
 }
 
-// SharePartLogEvidence makes every table on a node draw its part_log evidence
+// sharePartLogEvidence makes every table on a node draw its part_log evidence
 // from one batched read covering all watches, reused for freshFor. Without
 // it each observation refreshes the evidence itself.
-func (o *SQLObserver) SharePartLogEvidence(watches []EffectiveWatch, freshFor time.Duration) {
+func (o *SQLObserver) sharePartLogEvidence(watches []EffectiveWatch, freshFor time.Duration) {
 	o.evidenceMu.Lock()
 	defer o.evidenceMu.Unlock()
 	o.evidence = newPartLogEvidenceCache(watches, freshFor)

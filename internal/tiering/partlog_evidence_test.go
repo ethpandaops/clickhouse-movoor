@@ -40,7 +40,7 @@ func TestObserveTableSharesOnePartLogReadAcrossWatches(t *testing.T) {
 	}
 
 	observer := NewSQLObserver(time.Second)
-	observer.SharePartLogEvidence(watches, time.Hour)
+	observer.sharePartLogEvidence(watches, time.Hour)
 	client := chclient.Client{Node: chclient.Node{ID: "n1"}, DB: db}
 	for i, watch := range watches {
 		obs, observeErr := observer.ObserveTable(t.Context(), client, watch)
@@ -183,5 +183,15 @@ func TestPartLogEvidenceCacheMatchesPerTableWindows(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, short.partitions)
 	require.Nil(t, short.minEvent)
+
+	// A table the cache has not read yet has no history to increment from,
+	// so its first request is a full read even while the node is fresh.
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT now64(6), today()")).WillReturnRows(sqlmock.NewRows([]string{"now", "today"}).AddRow(later.Add(3*time.Minute), today))
+	mock.ExpectQuery(regexp.QuoteMeta("WHERE event_date >= toDate(?)\n")).
+		WithArgs("2026-10-12", sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg(), sqlmock.AnyArg()).
+		WillReturnRows(evidenceRows().AddRow("db", "added", "p1", day(-40, 0), day(-40, 2), day(-40, 2), day(-40, 2)))
+	added, err := cache.tableEvidence(t.Context(), observer, client, "db", "added", 60)
+	require.NoError(t, err)
+	require.Equal(t, day(-40, 2), *added.minEvent)
 	require.NoError(t, mock.ExpectationsWereMet())
 }

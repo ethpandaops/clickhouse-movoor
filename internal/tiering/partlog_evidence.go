@@ -9,6 +9,10 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
+
 	"github.com/ethpandaops/clickhouse-movoor/internal/chclient"
 )
 
@@ -152,7 +156,7 @@ func (c *partLogEvidenceCache) tableEvidence(ctx context.Context, o *SQLObserver
 	stale := node.attemptAt.IsZero() || now.Sub(node.attemptAt) >= c.freshFor || node.attemptGen != gen ||
 		(node.err == nil && now.Sub(node.fullAt) >= partLogEvidenceResync)
 	if stale {
-		err := node.refresh(ctx, o, client.DB, tables, gen, now)
+		err := node.refresh(ctx, o, client, tables, gen, now)
 		if err != nil && ctx.Err() != nil {
 			// The caller gave up, which says nothing about the node: an API
 			// request's cancellation must not fail every reconciler on it.
@@ -168,26 +172,42 @@ func (c *partLogEvidenceCache) tableEvidence(ctx context.Context, o *SQLObserver
 	return node.serve(key, lookbackDays), nil
 }
 
-func (n *nodePartLogEvidence) refresh(ctx context.Context, o *SQLObserver, db *sql.DB, tables map[tableKey]int, gen uint64, now time.Time) error {
+// refresh runs the node's shared read in its own span: it serves every table
+// on the node, so its cost and failures belong to none of their observations.
+func (n *nodePartLogEvidence) refresh(ctx context.Context, o *SQLObserver, client chclient.Client, tables map[tableKey]int, gen uint64, now time.Time) (err error) {
+	full := n.partitions == nil || n.gen != gen || now.Sub(n.fullAt) >= partLogEvidenceResync
+	ctx, span := tracer().Start(ctx, "tiering.part_log_evidence", trace.WithAttributes(
+		attribute.String("node", client.Node.ID),
+		attribute.Bool("tiering.full_read", full),
+		attribute.Int("tiering.tables", len(tables)),
+	))
+	defer func() {
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
+	}()
 	queryCtx, cancel := o.queryContext(ctx)
 	defer cancel()
+	db := client.DB
 
 	var serverNow time.Time
 	var today time.Time
-	if err := db.QueryRowContext(queryCtx, "SELECT now64(6), today()").Scan(&serverNow, &today); err != nil {
-		return fmt.Errorf("read server clock for part_log evidence: %w", err)
+	if clockErr := db.QueryRowContext(queryCtx, "SELECT now64(6), today()").Scan(&serverNow, &today); clockErr != nil {
+		return fmt.Errorf("read server clock for part_log evidence: %w", clockErr)
 	}
 	today = civilDate(today)
 	maxDays := 0
 	for _, days := range tables {
 		maxDays = max(maxDays, days)
 	}
-	full := n.partitions == nil || n.gen != gen || now.Sub(n.fullAt) >= partLogEvidenceResync
 	query, args := partLogEvidenceQuery(tables, full, today.AddDate(0, 0, -maxDays), n.today, n.readAt.Add(-partLogEvidenceOverlap))
 	rows, err := readPartLogEvidenceRows(queryCtx, db, query, args)
 	if err != nil {
 		return err
 	}
+	span.SetAttributes(attribute.Int("tiering.rows", len(rows)))
 
 	if full {
 		n.partitions = make(map[tableKey]map[string]partitionEvidence)
