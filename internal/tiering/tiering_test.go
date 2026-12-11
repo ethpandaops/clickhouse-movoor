@@ -487,12 +487,20 @@ func TestControllerDispatchBranches(t *testing.T) {
 	c.dispatch(t.Context(), client, table, stale[:1])
 	require.Empty(t, calls, "the fresh read holds two actionable partitions")
 
-	// Acting reads the node afresh and dispatches from that read, not from
-	// the cached verdicts.
 	c.cfg.Tiering.Safety.DiffBreaker.MaxPartitions = 10
 	for len(invalidated) > 0 {
 		<-invalidated
 	}
+	// A node at its daily budget is not read again for legs it would refuse.
+	budget := c.cfg.Tiering.Safety.MaxBytesPerDay
+	c.cfg.Tiering.Safety.MaxBytesPerDay = Bytes{}
+	c.dispatch(t.Context(), client, table, stale)
+	require.Empty(t, calls)
+	require.Empty(t, invalidated)
+	c.cfg.Tiering.Safety.MaxBytesPerDay = budget
+
+	// Acting reads the node afresh and dispatches from that read, not from
+	// the cached verdicts.
 	c.dispatch(t.Context(), client, table, stale)
 	c.wg.Wait()
 	require.Equal(t, "split", (<-calls).PartitionID)

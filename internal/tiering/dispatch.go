@@ -14,16 +14,21 @@ func (c *controller) dispatch(ctx context.Context, client chclient.Client, table
 	if table.EffectiveMode != ModeEnforce {
 		return
 	}
-	if len(actionableVerdicts(verdicts)) > 0 {
-		// The observation may come from a node read up to half an interval
-		// old, and another replica's leg can have changed this node since
-		// (an OPTIMIZE there queues MERGE_PARTS here). Acting reads afresh.
+	// The observation may come from a node read up to half an interval old,
+	// and another replica's leg can have changed this node since (an
+	// OPTIMIZE there queues MERGE_PARTS here), so legs start only from a
+	// fresh read. A cycle whose legs the caps or budgets would refuse anyway
+	// reads nothing again, so a node at its budget is not re-read for every
+	// table; the guard still runs, since its clean runs end a pause.
+	fresh := false
+	if actionable := actionableVerdicts(verdicts); len(actionable) > 0 && c.store.Status().PauseState == PauseRunning && c.admitsAny(actionable) {
 		var ok bool
 		if table, verdicts, ok = c.reobserve(ctx, client, table); !ok || table.EffectiveMode != ModeEnforce {
 			return
 		}
+		fresh = true
 	}
-	if !c.guardForeignMovers(ctx, client, table) {
+	if !c.guardForeignMovers(ctx, client, table) || !fresh {
 		return
 	}
 	if c.store.Status().PauseState != PauseRunning {
@@ -80,6 +85,28 @@ func (c *controller) reobserve(ctx context.Context, client chclient.Client, tabl
 func (c *controller) tryStart(verdict Verdict) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if !c.admitsLocked(verdict) {
+		return false
+	}
+	status := c.store.Status()
+	c.inFlight[flightKey(verdict)] = newInFlightLeg(verdict, "dispatch")
+	c.bytesInFlight += verdict.BytesOnDisk
+	status.BytesInFlight = c.bytesInFlight
+	c.store.SetStatus(status)
+	return true
+}
+
+// admitsAny reports whether the caps and budgets would admit at least one
+// of the verdicts now.
+func (c *controller) admitsAny(verdicts []Verdict) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.ContainsFunc(verdicts, c.admitsLocked)
+}
+
+// admitsLocked reports whether the caps and budgets admit the verdict's leg.
+// Caller holds c.mu.
+func (c *controller) admitsLocked(verdict Verdict) bool {
 	// The partition cap is per node (as plan/design.md specifies): nodes own
 	// independent disks, so one node's hour-long move must not starve the
 	// other nodes' dispatch. maxBytesInFlight below stays the aggregate
@@ -98,7 +125,6 @@ func (c *controller) tryStart(verdict Verdict) bool {
 	if c.bytesInFlight+verdict.BytesOnDisk > c.cfg.Tiering.Safety.MaxBytesInFlight.Value {
 		return false
 	}
-	status := c.store.Status()
 	c.rollDailyBudgetLocked(verdict.NodeID, time.Now())
 	movedToday := c.bytesMovedTodayForNode(verdict.NodeID)
 	// The daily budget is per node, like movedToday itself: only THIS node's
@@ -108,15 +134,8 @@ func (c *controller) tryStart(verdict Verdict) bool {
 	if movedToday+nodeBytesInFlight+verdict.BytesOnDisk > c.cfg.Tiering.Safety.MaxBytesPerDay.Value {
 		return false
 	}
-	key := flightKey(verdict)
-	if _, exists := c.inFlight[key]; exists {
-		return false
-	}
-	c.inFlight[key] = newInFlightLeg(verdict, "dispatch")
-	c.bytesInFlight += verdict.BytesOnDisk
-	status.BytesInFlight = c.bytesInFlight
-	c.store.SetStatus(status)
-	return true
+	_, exists := c.inFlight[flightKey(verdict)]
+	return !exists
 }
 
 func newInFlightLeg(verdict Verdict, source string) InFlightLeg {
