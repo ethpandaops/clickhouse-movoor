@@ -377,3 +377,73 @@ func TestForeignMoveGuardFlushesEveryRunDevClickHouse2S2R(t *testing.T) {
 	require.False(t, obs.ForeignActivity, obs.Message)
 	require.False(t, obs.DuplicateInstance, obs.Message)
 }
+
+// TestForeignMoveGuardPredecessorStatementDevClickHouse2S2R: a statement a
+// previous movoor process started before this one booted is history, not a
+// concurrent instance, even while ClickHouse still runs it. Its parts still
+// moving pause tiering as foreign activity, which clears when they drain;
+// a duplicate-instance verdict would pause for good.
+func TestForeignMoveGuardPredecessorStatementDevClickHouse2S2R(t *testing.T) {
+	t.Parallel()
+
+	if os.Getenv("MOVOOR_CLICKHOUSE_INTEGRATION") != "1" {
+		t.Skip("set MOVOOR_CLICKHOUSE_INTEGRATION=1 with dev/clickhouse-2s2r running")
+	}
+
+	pool, err := chclient.NewPool(chclient.Config{
+		DialTimeout:  5 * time.Second,
+		QueryTimeout: 30 * time.Second,
+		Nodes: []chclient.NodeConfig{{
+			Name:    "clickhouse-shard1-replica1",
+			Shard:   "shard1",
+			Replica: "replica1",
+			DSN:     "clickhouse://movoor_query_finish@127.0.0.1:9000/default",
+		}},
+	})
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		require.NoError(t, pool.Close())
+	})
+	client := pool.Clients()[0]
+	ctx := context.Background()
+	table := fmt.Sprintf("tiering_predecessor_%d", time.Now().UnixNano())
+
+	_, err = client.DB.ExecContext(ctx, "CREATE DATABASE IF NOT EXISTS movoor_it")
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = client.DB.ExecContext(context.Background(), "DROP TABLE IF EXISTS movoor_it."+table)
+	})
+	_, err = client.DB.ExecContext(ctx, `
+		CREATE TABLE movoor_it.`+table+` (block_number UInt64, payload String)
+		ENGINE = MergeTree
+		PARTITION BY intDiv(block_number, 100000000)
+		ORDER BY block_number
+		SETTINGS storage_policy = 'movoor_tiered'
+	`)
+	require.NoError(t, err)
+	//nolint:gosec // Integration test table names are generated locally.
+	_, err = client.DB.ExecContext(ctx, "INSERT INTO movoor_it."+table+" SELECT number, randomPrintableASCII(100) FROM numbers(3000000)")
+	require.NoError(t, err)
+
+	// The predecessor, movoor 0.0.9 as PID 1, issued a synchronous MOVE so
+	// it stays in system.processes while this process boots.
+	predecessor := tiering.NewExecutor(slog.New(slog.DiscardHandler), nil, nil, "movoor-0.0.9-1")
+	moved := make(chan error, 1)
+	go func() {
+		_, moveErr := client.DB.ExecContext(predecessor.StatementContext(ctx, "attempt", "move-1"), "ALTER TABLE movoor_it."+table+" MOVE PARTITION ID '0' TO DISK 's3_cache'")
+		moved <- moveErr
+	}()
+	require.Eventually(t, func() bool {
+		var running uint64
+		require.NoError(t, client.DB.QueryRowContext(ctx, "SELECT count() FROM system.processes WHERE query_kind = 'Alter' AND position(query, ?) > 0", table).Scan(&running))
+		return running > 0
+	}, 5*time.Second, 5*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+
+	boot, err := tiering.NewSQLObserver(10*time.Second).CaptureBootTime(ctx, client)
+	require.NoError(t, err)
+	guard, err := tiering.NewSQLObserver(10*time.Second).ObserveForeignMovesSince(ctx, client, tiering.TableObservation{Node: client.Node, Database: "movoor_it", Table: table}, "movoor-0.0.10-1", boot, boot)
+	require.NoError(t, err)
+	require.False(t, guard.DuplicateInstance, guard.Message)
+	require.NoError(t, <-moved)
+}

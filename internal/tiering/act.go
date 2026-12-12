@@ -317,16 +317,21 @@ func (e *Executor) guardFreshInserts(ctx context.Context, client chclient.Client
 	return nil
 }
 
+// StatementContext tags a statement as this executor's, as its legs do.
+func (e *Executor) StatementContext(ctx context.Context, attemptID string, step string) context.Context {
+	return e.statementContext(ctx, attemptID, step, nil)
+}
+
 func (e *Executor) statementContext(ctx context.Context, attemptID string, step string, settings clickhouse.Settings) context.Context {
 	if settings == nil {
 		settings = clickhouse.Settings{}
 	}
 	settings["log_comment"] = "movoor:" + e.InstanceID
-	queryID := "movoor-" + e.sanitizeQueryID(attemptID+"-"+step)
+	queryID := "movoor-" + sanitizeQueryID(attemptID+"-"+step)
 	return clickhouse.Context(ctx, clickhouse.WithQueryID(queryID), clickhouse.WithSettings(settings))
 }
 
-func (e *Executor) sanitizeQueryID(value string) string {
+func sanitizeQueryID(value string) string {
 	cleaned := strings.NewReplacer(" ", "_", "/", "_", ".", "_", ":", "_", "'", "_").Replace(value)
 	if cleaned == "" {
 		return "unknown"

@@ -51,23 +51,25 @@ type ControllerConfig struct {
 }
 
 type controller struct {
-	log              *slog.Logger
-	cfg              ControllerConfig
-	clients          []chclient.Client
-	observer         Observer
-	executor         Actuator
-	instrumenter     Instrumenter
-	store            *Store
-	runCtx           context.Context //nolint:containedctx // Start's lifetime: legs dispatched from API calls must outlive the request and stop with the controller.
-	cancel           context.CancelFunc
-	wg               sync.WaitGroup
-	mu               sync.Mutex
-	inFlight         map[string]InFlightLeg
-	bytesInFlight    uint64
-	bytesMovedToday  map[string]uint64
-	budgetDay        map[string]string
-	bootTimes        map[string]time.Time
-	foreignClean     map[string]int
+	log             *slog.Logger
+	cfg             ControllerConfig
+	clients         []chclient.Client
+	observer        Observer
+	executor        Actuator
+	instrumenter    Instrumenter
+	store           *Store
+	runCtx          context.Context //nolint:containedctx // Start's lifetime: legs dispatched from API calls must outlive the request and stop with the controller.
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
+	mu              sync.Mutex
+	inFlight        map[string]InFlightLeg
+	bytesInFlight   uint64
+	bytesMovedToday map[string]uint64
+	budgetDay       map[string]string
+	bootTimes       map[string]time.Time
+	foreignClean    map[string]int
+	// lastDuplicate is when the guard last saw another instance's statement.
+	lastDuplicate    time.Time
 	foreignGuardSeen map[string]time.Time
 	// ownLegs holds, by flight key, until when the guard exempts moves of a
 	// partition movoor's own leg moved.
