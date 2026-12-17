@@ -24,7 +24,7 @@ services:
       - s3-data:/data
 
   s3-init:
-    image: ${S3_INIT_IMAGE:-amazon/aws-cli:2.43.6}
+    image: ${S3_INIT_IMAGE:-amazon/aws-cli:2.43.7}
     depends_on:
       - s3
     environment:
