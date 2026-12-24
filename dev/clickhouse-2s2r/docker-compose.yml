@@ -11,7 +11,7 @@ x-keeper-healthcheck: &keeper_healthcheck
 
 services:
   s3:
-    image: ${S3_IMAGE:-rustfs/rustfs:1.0.7}
+    image: ${S3_IMAGE:-rustfs/rustfs:1.1.0}
     hostname: s3
     environment:
       RUSTFS_ACCESS_KEY: movoor
@@ -24,7 +24,7 @@ services:
       - s3-data:/data
 
   s3-init:
-    image: ${S3_INIT_IMAGE:-amazon/aws-cli:2.43.6}
+    image: ${S3_INIT_IMAGE:-amazon/aws-cli:2.44.5}
     depends_on:
       - s3
     environment:
